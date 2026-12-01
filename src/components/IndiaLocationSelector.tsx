@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { MapPin, Loader2 } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { api } from '../services/api';
 
 interface StateOption {
   lgd_code: string;
@@ -34,8 +34,9 @@ const districtCache = new Map<string, DistrictOption[]>();
 
 function loadAllStates(): Promise<StateOption[]> {
   if (!cachedStatesPromise) {
-    cachedStatesPromise = apiRequest<{ states: StateOption[] }>('/api/directory/states')
-      .then((res) => res.states || [])
+    cachedStatesPromise = api
+      .get<{ states: StateOption[] }>('/directory/states')
+      .then((res) => res.data.states || [])
       .catch(() => {
         cachedStatesPromise = null;
         return [];
@@ -84,12 +85,12 @@ export default function IndiaLocationSelector({
     }
 
     let active = true;
-    setLoadingDistricts(true);
-    apiRequest<{ districts: DistrictOption[] }>(
-      `/api/directory/districts?state=${encodeURIComponent(cleanState)}`
-    )
+    api
+      .get<{ districts: DistrictOption[] }>(
+        `/directory/districts?state=${encodeURIComponent(cleanState)}`
+      )
       .then((res) => {
-        const list = res.districts || [];
+        const list = res.data.districts || [];
         districtCache.set(cleanState.toLowerCase(), list);
         if (active) setDistricts(list);
       })

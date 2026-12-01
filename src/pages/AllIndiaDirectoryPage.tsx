@@ -17,7 +17,7 @@ import {
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import IndiaLocationSelector from '../components/IndiaLocationSelector';
-import { apiRequest } from '../lib/api';
+import { api } from '../services/api';
 
 interface DirectorySummary {
   states: number;
@@ -151,12 +151,12 @@ export default function AllIndiaDirectoryPage() {
 
   useEffect(() => {
     Promise.all([
-      apiRequest<DirectorySummary>('/api/directory/summary'),
-      apiRequest<{ categories: CategoryItem[] }>('/api/directory/categories'),
+      api.get<DirectorySummary>('/directory/summary'),
+      api.get<{ categories: CategoryItem[] }>('/directory/categories'),
     ])
       .then(([sum, cats]) => {
-        setSummary(sum);
-        setCategories(cats.categories || []);
+        setSummary(sum.data);
+        setCategories(cats.data.categories || []);
       })
       .catch(() => {});
   }, []);
@@ -172,11 +172,12 @@ export default function AllIndiaDirectoryPage() {
     params.set('limit', '36');
     params.set('offset', String(pageOffset));
 
-    apiRequest<{ total: number; crops: CatalogCropItem[] }>(`/api/directory/crops?${params.toString()}`)
+    api
+      .get<{ total: number; crops: CatalogCropItem[] }>(`/directory/crops?${params.toString()}`)
       .then((res) => {
         if (!active) return;
-        setCrops(res.crops || []);
-        setTotalCrops(res.total || 0);
+        setCrops(res.data.crops || []);
+        setTotalCrops(res.data.total || 0);
       })
       .catch(() => {
         if (active) setCrops([]);
@@ -196,9 +197,10 @@ export default function AllIndiaDirectoryPage() {
     if (hubState) params.set('state', hubState);
     if (hubDistrict) params.set('district', hubDistrict);
 
-    apiRequest<LocationHubData>(`/api/directory/location-hub?${params.toString()}`)
+    api
+      .get<LocationHubData>(`/directory/location-hub?${params.toString()}`)
       .then((res) => {
-        if (active) setHubData(res);
+        if (active) setHubData(res.data);
       })
       .catch(() => {
         if (active) setHubData(null);
