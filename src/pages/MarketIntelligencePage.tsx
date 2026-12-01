@@ -26,6 +26,7 @@ import {
 } from 'recharts';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import MarketTrends from '../components/MarketTrends';
 import { api } from '../services/api';
 
 interface MarketResponse {
@@ -525,6 +526,10 @@ export default function MarketIntelligencePage() {
             </div>
 
             {/* Charts Grid */}
+            <div className="space-y-6 mb-6">
+              <MarketTrends commodity={commodity} district={district} />
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-7 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3">
                 <div className="flex items-center justify-between">
