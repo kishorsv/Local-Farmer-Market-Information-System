@@ -1,0 +1,10 @@
+{
+  "name": "Remix Local Farmer Market Information System",
+  "description": "Empowering Farmers. Connecting Markets. Delivering Freshness. Direct farmer-to-consumer agricultural marketplace with real-time crop pricing, inventory management, and direct enquiries.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
