@@ -25,6 +25,7 @@ import CategorySearchBarChart, {
   type SearchCategoryDemandItem,
   type TopSearchTermItem,
 } from '../components/CategorySearchBarChart';
+import FarmerCommandWidgets from '../components/FarmerCommandWidgets';
 import { api, extractApiError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -495,6 +496,7 @@ export default function FarmerDashboardPage({ initialTab = 'overview' }: { initi
       {/* OVERVIEW TAB */}
       {tab === 'overview' && (
         <div className="space-y-8">
+          <FarmerCommandWidgets district={user?.district || 'Mysuru'} />
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             <div className="bg-white rounded-xl border border-[#E3EAE3] p-5">
               <p className="text-xs text-[#66756B]">Total Crop Listings</p>

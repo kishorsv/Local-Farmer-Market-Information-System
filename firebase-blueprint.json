@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cloud-synced KRISHI SENSE AI farmer/trader profile linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID (matches document ID)" },
+        "displayName": { "type": "string", "description": "Farmer or trader full name" },
+        "email": { "type": "string", "format": "email", "description": "Verified account email" },
+        "role": { "type": "string", "enum": ["farmer", "consumer", "admin"], "description": "User role" },
+        "district": { "type": "string", "description": "Primary Karnataka district e.g. Mysuru" },
+        "state": { "type": "string", "description": "State e.g. Karnataka" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "kn", "hi", "ta", "te"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "district", "state", "preferredLanguage", "updatedAt"]
+    },
+    "FarmerPortfolioItem": {
+      "title": "FarmerPortfolioItem",
+      "description": "Tracked commodity holding in a farmer's crop portfolio for net-return monitoring.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "commodity": { "type": "string" },
+        "quantityQuintals": { "type": "number" },
+        "grade": { "type": "string" },
+        "harvestDate": { "type": "string" },
+        "district": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "commodity", "quantityQuintals", "grade", "district", "updatedAt"]
+    },
+    "AlertRule": {
+      "title": "AlertRule",
+      "description": "Farmer price threshold alert rule.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "commodity": { "type": "string" },
+        "district": { "type": "string" },
+        "targetPricePerQuintal": { "type": "number" },
+        "direction": { "type": "string", "enum": ["above", "below"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "commodity", "district", "targetPricePerQuintal", "direction", "active", "createdAt"]
+    },
+    "SavedScenario": {
+      "title": "SavedScenario",
+      "description": "Saved Smart Mandi Optimizer & Profit Calculator comparison snapshot.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "commodity": { "type": "string" },
+        "originDistrict": { "type": "string" },
+        "recommendedMandi": { "type": "string" },
+        "quantityQuintals": { "type": "number" },
+        "estimatedNetReturn": { "type": "number" },
+        "transportCost": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "commodity", "originDistrict", "recommendedMandi", "quantityQuintals", "estimatedNetReturn", "createdAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Saved KRISHI AI Copilot conversation turn.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "language": { "type": "string", "enum": ["en", "kn", "hi", "ta", "te"] },
+        "modelUsed": { "type": "string" },
+        "question": { "type": "string" },
+        "answer": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "language", "modelUsed", "question", "answer", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile owned by userId; admins may read/manage."
+    },
+    "/users/{userId}/portfolio/{itemId}": {
+      "schema": { "$ref": "#/entities/FarmerPortfolioItem" },
+      "description": "Farmer crop portfolio items strictly owned by userId."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertRule" },
+      "description": "User price alert rules strictly owned by userId."
+    },
+    "/users/{userId}/scenarios/{scenarioId}": {
+      "schema": { "$ref": "#/entities/SavedScenario" },
+      "description": "Saved Smart Mandi Optimizer profit scenarios strictly owned by userId."
+    },
+    "/users/{userId}/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "Saved KRISHI AI Copilot Q&A history strictly owned by userId."
+    },
+    "/admins/{adminId}": {
+      "schema": { "type": "object" },
+      "description": "Admin role directory readable only by authenticated admins."
+    }
+  }
+}

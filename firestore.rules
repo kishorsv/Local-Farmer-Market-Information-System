@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'kishukishorsv123@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['en', 'kn', 'hi', 'ta', 'te'];
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return hasOnlyAllowedFields([
+          'uid', 'displayName', 'email', 'role', 'district', 'state', 'preferredLanguage', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isNonEmptyString(data.displayName, 120) &&
+        isNonEmptyString(data.email, 160) &&
+        isNonEmptyString(data.district, 80) &&
+        isNonEmptyString(data.state, 80) &&
+        isValidLanguage(data.preferredLanguage) &&
+        isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidPortfolioItem(data, userId) {
+      return hasOnlyAllowedFields([
+          'uid', 'commodity', 'quantityQuintals', 'grade', 'harvestDate', 'district', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        isNonEmptyString(data.commodity, 80) &&
+        data.quantityQuintals is number &&
+        data.quantityQuintals > 0 &&
+        data.quantityQuintals <= 100000 &&
+        isNonEmptyString(data.grade, 40) &&
+        isBoundedString(data.harvestDate, 32) &&
+        isNonEmptyString(data.district, 80) &&
+        isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidAlertRule(data, userId) {
+      return hasOnlyAllowedFields([
+          'uid', 'commodity', 'district', 'targetPricePerQuintal', 'direction', 'active', 'createdAt'
+        ]) &&
+        data.uid == userId &&
+        isNonEmptyString(data.commodity, 80) &&
+        isNonEmptyString(data.district, 80) &&
+        data.targetPricePerQuintal is number &&
+        data.targetPricePerQuintal > 0 &&
+        data.targetPricePerQuintal <= 1000000 &&
+        data.direction in ['above', 'below'] &&
+        data.active is bool &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidSavedScenario(data, userId) {
+      return hasOnlyAllowedFields([
+          'uid', 'commodity', 'originDistrict', 'recommendedMandi',
+          'quantityQuintals', 'estimatedNetReturn', 'transportCost', 'notes', 'createdAt'
+        ]) &&
+        data.uid == userId &&
+        isNonEmptyString(data.commodity, 80) &&
+        isNonEmptyString(data.originDistrict, 80) &&
+        isNonEmptyString(data.recommendedMandi, 120) &&
+        data.quantityQuintals is number &&
+        data.quantityQuintals > 0 &&
+        data.estimatedNetReturn is number &&
+        data.transportCost is number &&
+        data.transportCost >= 0 &&
+        isBoundedString(data.notes, 600) &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidConversation(data, userId) {
+      return hasOnlyAllowedFields([
+          'uid', 'language', 'modelUsed', 'question', 'answer', 'createdAt'
+        ]) &&
+        data.uid == userId &&
+        isValidLanguage(data.language) &&
+        isNonEmptyString(data.modelUsed, 80) &&
+        isNonEmptyString(data.question, 2000) &&
+        isNonEmptyString(data.answer, 12000) &&
+        isNonEmptyString(data.createdAt, 64);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        (request.resource.data.role in ['farmer', 'consumer'] || isAdmin());
+      allow update: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data, userId) &&
+        request.resource.data.uid == resource.data.uid &&
+        (request.resource.data.role == resource.data.role || isAdmin());
+      allow delete: if isAdmin();
+
+      match /portfolio/{itemId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidPortfolioItem(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidPortfolioItem(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /alerts/{alertId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidAlertRule(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidAlertRule(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /scenarios/{scenarioId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidSavedScenario(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+          isValidSavedScenario(request.resource.data, userId) &&
+          request.resource.data.uid == resource.data.uid;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /conversations/{convId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isValidConversation(request.resource.data, userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    match /admins/{adminId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Default deny for all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

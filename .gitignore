@@ -8,3 +8,5 @@ coverage/
 !.env.example
 market.db*
 uploads/
+.gmp_cache/
+

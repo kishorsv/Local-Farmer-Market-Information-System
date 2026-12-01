@@ -1,13 +1,16 @@
 import React, { createContext, useCallback, useContext, useState } from 'react';
 import { api, setAuthToken } from '../services/api';
+import { signInWithGooglePopup, signOutFirebase } from '../lib/firebase';
 import type { Crop, User } from '../types';
 
 interface AuthContextValue {
   user: User | null;
   token: string | null;
+  firebaseUid: string | null;
   recentlyViewed: Crop[];
   searchHistory: string[];
   setSession: (token: string, user: User) => void;
+  loginWithGoogle: (preferredRole?: 'farmer' | 'consumer') => Promise<User>;
   updateUser: (user: User) => void;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<User | null>;
@@ -20,6 +23,7 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [recentlyViewed, setRecentlyViewed] = useState<Crop[]>([]);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
 
@@ -28,6 +32,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(nextToken);
     setUser(nextUser);
   }, []);
+
+  const loginWithGoogle = useCallback(
+    async (preferredRole: 'farmer' | 'consumer' = 'farmer') => {
+      const fbUser = await signInWithGooglePopup();
+      const res = await api.post<{ token: string; user: User }>('/auth/firebase-sync', {
+        firebase_uid: fbUser.uid,
+        email: fbUser.email,
+        full_name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Farmer',
+        avatar_url: fbUser.photoURL || '',
+        role: preferredRole,
+      });
+      setFirebaseUid(fbUser.uid);
+      setSession(res.data.token, res.data.user);
+      return res.data.user;
+    },
+    [setSession]
+  );
 
   const updateUser = useCallback((nextUser: User) => {
     setUser(nextUser);
@@ -39,8 +60,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore network errors on logout cleanup
     } finally {
+      await signOutFirebase();
       setAuthToken(null);
       setToken(null);
+      setFirebaseUid(null);
       setUser(null);
     }
   }, []);
@@ -73,9 +96,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         token,
+        firebaseUid,
         recentlyViewed,
         searchHistory,
         setSession,
+        loginWithGoogle,
         updateUser,
         logout,
         refreshProfile,

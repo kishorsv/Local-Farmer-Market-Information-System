@@ -6,7 +6,11 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --color-forest: #123B2A;
+  --color-midnight: #071A13;
+  --color-obsidian: #0A0F0D;
   --color-emerald-deep: #075B42;
+  --color-emerald-signal: #10B981;
+  --color-cyan-accent: #22D3EE;
   --color-fresh: #38A169;
   --color-sage: #E8F0E8;
   --color-ivory: #FAF9F4;
@@ -26,6 +30,10 @@
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+  }
+
+  h1, h2 {
+    text-wrap: balance;
   }
 
   .tabular-nums {

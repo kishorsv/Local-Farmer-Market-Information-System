@@ -1,5 +1,6 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -11,16 +12,45 @@ import {
   verifyPassword,
   safeStringCompare,
   signToken,
+  verifyToken,
   revokeToken,
   requireAuth,
   requireRole,
   sanitizeUser,
   type AuthedRequest,
 } from './server/auth.ts';
+import {
+  queryMarketIntelligence,
+  normalizeWeightUnit,
+  buildFarmerKnowledgeGraph,
+} from './server/services/marketBrain.ts';
+import { generateAndPersistForecast } from './server/services/forecastEngine.ts';
+import { optimizeMandiSelection, buildProfitScenarios } from './server/services/mandiOptimizer.ts';
+import {
+  getWeatherIntelligence,
+  syncAgmarknetMarketFeed,
+  getProviderStatuses,
+} from './server/services/providers.ts';
+import {
+  createRateLimiter,
+  recordAuditLog,
+  evaluateAlertsForUser,
+} from './server/services/alertEngine.ts';
+import {
+  runKrishiCopilotChat,
+  runSearchGroundedQuery,
+  runMapsGroundedQuery,
+  transcribeFarmerAudio,
+  generateOrEditAgriImage,
+  generateAgriVideo,
+  generateAgriMusic,
+  attachLiveVoiceWebSocket,
+} from './server/services/geminiService.ts';
 
 dotenv.config();
 initializeDatabase();
 
+const SERVER_STARTED_AT = new Date().toISOString();
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
@@ -95,7 +125,39 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '16mb' }));
+
+const aiRateLimiter = createRateLimiter(30, 60_000);
+const authRateLimiter = createRateLimiter(25, 60_000);
+
+function getOptionalUser(req: Request): { sub: number; role: string; email: string } | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader?.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const payload = verifyToken(token);
+  return payload ? { sub: payload.sub, role: payload.role, email: payload.email } : null;
+}
+
+function mapGeminiError(err: unknown): { status: number; message: string; requiresPaidKey: boolean } {
+  const raw = err instanceof Error ? err.message : String(err);
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('403') ||
+    lower.includes('permission_denied') ||
+    lower.includes('billing') ||
+    lower.includes('quota') ||
+    lower.includes('429') ||
+    lower.includes('not found')
+  ) {
+    return {
+      status: lower.includes('429') ? 429 : 403,
+      message:
+        'This advanced model requires a billing-enabled Gemini API key or available quota. You can switch to gemini-4-hydrogen (free tier) or configure a paid key in Settings > Secrets.',
+      requiresPaidKey: true,
+    };
+  }
+  return { status: 500, message: raw || 'AI service temporarily unavailable.', requiresPaidKey: false };
+}
 
 app.use(
   '/uploads',
@@ -1316,8 +1378,606 @@ app.post('/api/contact', (req: Request, res: Response) => {
   });
 });
 
-// Vite / Static Frontend Hosting
+// =========================================================================
+// KRISHI SENSE AI — HEALTH, INTELLIGENCE FABRIC, FORECASTING, OPTIMIZER & AI
+// =========================================================================
+
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({
+    status: 'ok',
+    service: 'KRISHI SENSE AI',
+    startedAt: SERVER_STARTED_AT,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get('/api/ready', (_req: Request, res: Response) => {
+  try {
+    const dbCheck = db.prepare('SELECT COUNT(*) AS count FROM mandis').get() as { count: number };
+    res.json({
+      ready: true,
+      database: 'connected',
+      mandisLoaded: dbCheck.count,
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      agmarknetLiveConfigured: Boolean(process.env.DATA_GOV_API_KEY?.trim()),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(503).json({
+      ready: false,
+      error: err instanceof Error ? err.message : 'Database readiness check failed',
+    });
+  }
+});
+
+// Sync Firebase Google Sign-In user seamlessly into local SQLite session
+app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Response) => {
+  const { firebase_uid, email, full_name, avatar_url, role } = req.body as {
+    firebase_uid?: string;
+    email?: string;
+    full_name?: string;
+    avatar_url?: string;
+    role?: string;
+  };
+
+  if (!firebase_uid?.trim() || !email?.trim()) {
+    res.status(400).json({ error: 'Firebase UID and email are required.' });
+    return;
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  let userRow = db
+    .prepare('SELECT * FROM users WHERE lower(email) = ?')
+    .get(cleanEmail) as Record<string, unknown> | undefined;
+
+  if (!userRow) {
+    const assignedRole =
+      cleanEmail === 'kishukishorsv123@gmail.com'
+        ? 'admin'
+        : role === 'consumer'
+        ? 'consumer'
+        : 'farmer';
+    const ins = db
+      .prepare(
+        `INSERT INTO users (
+          full_name, email, phone, password_hash, role, farm_name,
+          village, district, state, avatar_url, is_active
+        ) VALUES (?, ?, '+91 90000 00000', NULL, ?, '', 'Mysuru', 'Mysuru', 'Karnataka', ?, 1)`
+      )
+      .run((full_name || cleanEmail.split('@')[0]).trim(), cleanEmail, assignedRole, avatar_url || '');
+    userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(ins.lastInsertRowid)) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  if (Number(userRow.is_active) !== 1) {
+    res.status(403).json({ error: 'This account has been suspended by an administrator.' });
+    return;
+  }
+
+  const userId = Number(userRow.id);
+  db.prepare(
+    `INSERT INTO farmer_profiles (user_id, firebase_uid, primary_district, primary_state)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET firebase_uid = excluded.firebase_uid, updated_at = datetime('now')`
+  ).run(
+    userId,
+    firebase_uid.trim(),
+    String(userRow.district || 'Mysuru'),
+    String(userRow.state || 'Karnataka')
+  );
+
+  const token = signToken(
+    {
+      sub: userId,
+      role: userRow.role as 'farmer' | 'consumer' | 'admin',
+      email: cleanEmail,
+    },
+    7 * 86400
+  );
+
+  recordAuditLog(userId, 'firebase_google_signin', 'auth', `Synced Google profile ${cleanEmail}`, req.ip || '');
+
+  res.json({
+    message: 'Signed in with Google.',
+    token,
+    user: sanitizeUser(userRow),
+  });
+});
+
+// Data Intelligence Fabric Providers & Sync
+app.get('/api/intelligence/providers', (_req: Request, res: Response) => {
+  res.json({
+    providers: getProviderStatuses(),
+    recentSyncs: db
+      .prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT 15')
+      .all(),
+  });
+});
+
+app.post(
+  '/api/intelligence/sync',
+  requireAuth,
+  requireRole('admin', 'farmer'),
+  async (req: AuthedRequest, res: Response) => {
+    const marketResult = await syncAgmarknetMarketFeed();
+    const weatherResult = await getWeatherIntelligence('Mysuru', 'Tomato');
+    recordAuditLog(
+      req.user!.sub,
+      'trigger_data_sync',
+      'intelligence_providers',
+      `Market: ${marketResult.mode}, Weather live: ${weatherResult.trustMetadata.isVerifiedLive}`,
+      req.ip || ''
+    );
+    res.json({
+      market: marketResult,
+      weather: {
+        district: weatherResult.district,
+        isVerifiedLive: weatherResult.trustMetadata.isVerifiedLive,
+        source: weatherResult.trustMetadata.source,
+      },
+      providers: getProviderStatuses(),
+    });
+  }
+);
+
+// Pillar A: Krishi Market Brain
+app.get('/api/intelligence/markets', (req: Request, res: Response) => {
+  const commodity = String(req.query.commodity || 'Tomato').trim();
+  const state = String(req.query.state || 'All').trim();
+  const district = String(req.query.district || 'All').trim();
+  const mandi = String(req.query.mandi || 'All').trim();
+  const days = Number(req.query.days) || 45;
+  const unit = normalizeWeightUnit(String(req.query.unit || 'quintal'));
+  const minPrice = req.query.min_price ? Number(req.query.min_price) : null;
+  const maxPrice = req.query.max_price ? Number(req.query.max_price) : null;
+
+  const data = queryMarketIntelligence({
+    commodity,
+    state,
+    district,
+    mandi,
+    days,
+    unit,
+    minPrice: minPrice !== null && !Number.isNaN(minPrice) ? minPrice : null,
+    maxPrice: maxPrice !== null && !Number.isNaN(maxPrice) ? maxPrice : null,
+  });
+
+  res.json(data);
+});
+
+app.get('/api/intelligence/mandis', (_req: Request, res: Response) => {
+  const mandis = db
+    .prepare(
+      `SELECT m.*,
+              (SELECT COUNT(DISTINCT commodity_id) FROM market_prices mp WHERE mp.mandi_id = m.id) AS commodities_tracked,
+              (SELECT MAX(observation_date) FROM market_prices mp WHERE mp.mandi_id = m.id) AS latest_observation_date
+       FROM mandis m
+       ORDER BY CASE WHEN m.district = 'Mysuru' THEN 0 ELSE 1 END, m.district ASC, m.name ASC`
+    )
+    .all();
+  res.json({ mandis });
+});
+
+// Pillar B: Predictive AI Engine
+app.get('/api/intelligence/forecast', (req: Request, res: Response) => {
+  const commodity = String(req.query.commodity || 'Tomato').trim();
+  const mandi = String(req.query.mandi || 'Mysuru Bandipalya APMC').trim();
+  const horizon = Number(req.query.horizon) || 7;
+  const result = generateAndPersistForecast(commodity, mandi, horizon);
+  res.json(result);
+});
+
+// Pillar C: Smart Mandi Optimizer & 3-Scenario Profit Calculator
+app.post('/api/intelligence/optimize-mandi', (req: Request, res: Response) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+    const result = optimizeMandiSelection({
+      commodity: String(body.commodity || 'Tomato'),
+      originDistrict: String(body.originDistrict || 'Mysuru'),
+      originLat: body.originLat !== undefined ? Number(body.originLat) : undefined,
+      originLng: body.originLng !== undefined ? Number(body.originLng) : undefined,
+      quantity: Number(body.quantity) || 10,
+      quantityUnit: normalizeWeightUnit(String(body.quantityUnit || 'quintal')),
+      grade: typeof body.grade === 'string' ? body.grade : 'FAQ',
+      transportRatePerKmPerQuintal:
+        body.transportRatePerKmPerQuintal !== undefined
+          ? Number(body.transportRatePerKmPerQuintal)
+          : 2.8,
+      packagingPerQuintal:
+        body.packagingPerQuintal !== undefined ? Number(body.packagingPerQuintal) : 45,
+      loadingOverride:
+        body.loadingOverride !== undefined && body.loadingOverride !== null
+          ? Number(body.loadingOverride)
+          : null,
+      unloadingOverride:
+        body.unloadingOverride !== undefined && body.unloadingOverride !== null
+          ? Number(body.unloadingOverride)
+          : null,
+      commissionOverridePct:
+        body.commissionOverridePct !== undefined && body.commissionOverridePct !== null
+          ? Number(body.commissionOverridePct)
+          : null,
+      otherCostTotal: body.otherCostTotal !== undefined ? Number(body.otherCostTotal) : 150,
+    });
+
+    const user = getOptionalUser(req);
+    if (result.bestOption) {
+      db.prepare(
+        `INSERT INTO recommendations (
+          user_id, commodity_name, origin_district, recommended_mandi,
+          estimated_net_return, confidence_note, reasoning
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        user?.sub ?? null,
+        result.commodity,
+        result.originDistrict,
+        result.bestOption.mandiName,
+        result.bestOption.breakdown.netReturn,
+        result.bestOption.freshnessLabel,
+        result.bestOption.explanation
+      );
+    }
+
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid optimizer parameters.',
+    });
+  }
+});
+
+app.post('/api/intelligence/profit-scenarios', (req: Request, res: Response) => {
+  try {
+    const body = req.body as Record<string, unknown>;
+    const result = buildProfitScenarios({
+      commodity: String(body.commodity || 'Tomato'),
+      originDistrict: String(body.originDistrict || 'Mysuru'),
+      quantity: Number(body.quantity) || 10,
+      quantityUnit: normalizeWeightUnit(String(body.quantityUnit || 'quintal')),
+      grade: typeof body.grade === 'string' ? body.grade : 'FAQ',
+      transportRatePerKmPerQuintal:
+        body.transportRatePerKmPerQuintal !== undefined
+          ? Number(body.transportRatePerKmPerQuintal)
+          : 2.8,
+      packagingPerQuintal:
+        body.packagingPerQuintal !== undefined ? Number(body.packagingPerQuintal) : 45,
+      otherCostTotal: body.otherCostTotal !== undefined ? Number(body.otherCostTotal) : 150,
+      waitDays: body.waitDays !== undefined ? Number(body.waitDays) : 7,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Invalid profit scenario parameters.',
+    });
+  }
+});
+
+// Pillar D: Climate & Agricultural Risk Intelligence
+app.get('/api/intelligence/weather', async (req: Request, res: Response) => {
+  const district = String(req.query.district || 'Mysuru').trim();
+  const commodity = String(req.query.commodity || 'Tomato').trim();
+  const lat = req.query.lat ? Number(req.query.lat) : undefined;
+  const lng = req.query.lng ? Number(req.query.lng) : undefined;
+
+  const weather = await getWeatherIntelligence(district, commodity, lat, lng);
+  res.json(weather);
+});
+
+// Farmer Knowledge Graph
+app.get('/api/intelligence/knowledge-graph', (req: Request, res: Response) => {
+  const user = getOptionalUser(req);
+  let district = String(req.query.district || 'Mysuru').trim();
+  let crops: string[] = [];
+
+  if (user) {
+    const userRow = db.prepare('SELECT district FROM users WHERE id = ?').get(user.sub) as
+      | { district: string }
+      | undefined;
+    if (userRow?.district) district = userRow.district;
+    const myCrops = db
+      .prepare("SELECT crop_name FROM crops WHERE farmer_id = ? AND availability_status != 'draft' LIMIT 4")
+      .all(user.sub) as Array<{ crop_name: string }>;
+    crops = myCrops.map((c) => c.crop_name);
+  }
+
+  if (crops.length === 0) {
+    const queryCrops = String(req.query.crops || 'Tomato,Onion,Ragi')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    crops = queryCrops;
+  }
+
+  res.json(buildFarmerKnowledgeGraph(district, crops));
+});
+
+// Alert & Opportunity Radar
+app.get('/api/notifications', (req: Request, res: Response) => {
+  const user = getOptionalUser(req);
+  const district = String(req.query.district || 'Mysuru').trim();
+  const notifications = evaluateAlertsForUser(user?.sub ?? null, district);
+  const rules = user
+    ? db.prepare('SELECT * FROM alert_rules WHERE user_id = ? ORDER BY id DESC').all(user.sub)
+    : [];
+  res.json({ notifications, rules });
+});
+
+app.post('/api/notifications/rules', requireAuth, (req: AuthedRequest, res: Response) => {
+  const { commodity_name, district, target_price_per_quintal, direction } = req.body as {
+    commodity_name?: string;
+    district?: string;
+    target_price_per_quintal?: number;
+    direction?: string;
+  };
+  const target = Number(target_price_per_quintal);
+  if (!commodity_name?.trim() || Number.isNaN(target) || target <= 0) {
+    res.status(400).json({ error: 'Valid commodity name and positive target price (₹/quintal) are required.' });
+    return;
+  }
+  const dir = direction === 'below' ? 'below' : 'above';
+  const ins = db
+    .prepare(
+      `INSERT INTO alert_rules (user_id, commodity_name, district, target_price_per_quintal, direction, is_active)
+       VALUES (?, ?, ?, ?, ?, 1)`
+    )
+    .run(req.user!.sub, commodity_name.trim(), (district || 'Mysuru').trim(), target, dir);
+
+  const notifications = evaluateAlertsForUser(req.user!.sub, (district || 'Mysuru').trim());
+  const rule = db.prepare('SELECT * FROM alert_rules WHERE id = ?').get(Number(ins.lastInsertRowid));
+  res.status(201).json({ message: 'Price alert rule created.', rule, notifications });
+});
+
+app.patch('/api/notifications/:id/read', requireAuth, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND (user_id = ? OR user_id IS NULL)').run(
+    id,
+    req.user!.sub
+  );
+  res.json({ updated: true });
+});
+
+// Enhanced Admin Intelligence & Governance Metrics
+app.get(
+  '/api/admin/intelligence',
+  requireAuth,
+  requireRole('admin'),
+  (_req: AuthedRequest, res: Response) => {
+    const providers = getProviderStatuses();
+    const syncLogs = db.prepare('SELECT * FROM sync_logs ORDER BY id DESC LIMIT 20').all();
+    const forecastEvaluations = db
+      .prepare(
+        `SELECT fe.*, fm.model_name, fm.version, fm.horizon_days, fm.train_samples, fm.val_samples, fm.test_samples,
+                c.name AS commodity_name, m.name AS mandi_name
+         FROM forecast_evaluations fe
+         JOIN forecast_models fm ON fe.model_id = fm.id
+         JOIN commodities c ON fm.commodity_id = c.id
+         JOIN mandis m ON fm.mandi_id = m.id
+         ORDER BY fe.id DESC
+         LIMIT 20`
+      )
+      .all();
+    const auditLogs = db
+      .prepare(
+        `SELECT a.*, u.email AS actor_email
+         FROM audit_logs a
+         LEFT JOIN users u ON a.actor_user_id = u.id
+         ORDER BY a.id DESC
+         LIMIT 25`
+      )
+      .all();
+
+    const totals = {
+      marketPriceRecords: (db.prepare('SELECT COUNT(*) AS c FROM market_prices').get() as { c: number }).c,
+      mandisTracked: (db.prepare('SELECT COUNT(*) AS c FROM mandis').get() as { c: number }).c,
+      commoditiesTracked: (db.prepare('SELECT COUNT(*) AS c FROM commodities').get() as { c: number }).c,
+      recommendationsGenerated: (
+        db.prepare('SELECT COUNT(*) AS c FROM recommendations').get() as { c: number }
+      ).c,
+      aiTurnsLogged: (db.prepare('SELECT COUNT(*) AS c FROM conversations').get() as { c: number }).c,
+      activeAlerts: (
+        db.prepare('SELECT COUNT(*) AS c FROM notifications WHERE is_read = 0').get() as { c: number }
+      ).c,
+    };
+
+    res.json({
+      totals,
+      providers,
+      syncLogs,
+      forecastEvaluations,
+      auditLogs,
+      readiness: {
+        geminiApiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        agmarknetKeyConfigured: Boolean(process.env.DATA_GOV_API_KEY?.trim()),
+        serverStartedAt: SERVER_STARTED_AT,
+      },
+    });
+  }
+);
+
+// Pillar E: KRISHI AI Copilot & Multimodal Studio (Strictly Server-Side Gemini SDK)
+app.post('/api/ai/chat', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { messages, language, model, district, sessionKey } = req.body as {
+      messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      language?: string;
+      model?: string;
+      district?: string;
+      sessionKey?: string;
+    };
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: 'At least one message is required.' });
+      return;
+    }
+
+    const user = getOptionalUser(req);
+    const result = await runKrishiCopilotChat({
+      messages,
+      language,
+      model,
+      district,
+      userId: user?.sub ?? null,
+    });
+
+    const lastUserMsg = messages[messages.length - 1]?.content || '';
+    const key = (sessionKey || `sess_${Date.now()}`).slice(0, 64);
+    db.prepare(
+      `INSERT INTO conversations (user_id, session_key, language, model_used, role, content, provenance_json)
+       VALUES (?, ?, ?, ?, 'user', ?, '[]')`
+    ).run(user?.sub ?? null, key, result.language, result.modelUsed, lastUserMsg.slice(0, 4000));
+    db.prepare(
+      `INSERT INTO conversations (user_id, session_key, language, model_used, role, content, provenance_json)
+       VALUES (?, ?, ?, ?, 'assistant', ?, ?)`
+    ).run(
+      user?.sub ?? null,
+      key,
+      result.language,
+      result.modelUsed,
+      result.reply.slice(0, 8000),
+      JSON.stringify(result.provenance)
+    );
+
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/search', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { query, language } = req.body as { query?: string; language?: string };
+    if (!query?.trim()) {
+      res.status(400).json({ error: 'Search query is required.' });
+      return;
+    }
+    const result = await runSearchGroundedQuery(query.trim(), language || 'en');
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/maps-grounding', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { query, latitude, longitude, language } = req.body as {
+      query?: string;
+      latitude?: number;
+      longitude?: number;
+      language?: string;
+    };
+    if (!query?.trim()) {
+      res.status(400).json({ error: 'Location query is required.' });
+      return;
+    }
+    const result = await runMapsGroundedQuery(
+      query.trim(),
+      typeof latitude === 'number' ? latitude : 12.2958,
+      typeof longitude === 'number' ? longitude : 76.6394,
+      language || 'en'
+    );
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/transcribe', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { audioBase64, mimeType, language } = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+      language?: string;
+    };
+    if (!audioBase64?.trim()) {
+      res.status(400).json({ error: 'Audio payload is required.' });
+      return;
+    }
+    const result = await transcribeFarmerAudio(audioBase64, mimeType || 'audio/webm', language || 'en');
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/image', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { prompt, aspectRatio, referenceImageBase64, referenceMimeType } = req.body as {
+      prompt?: string;
+      aspectRatio?: string;
+      referenceImageBase64?: string;
+      referenceMimeType?: string;
+    };
+    if (!prompt?.trim()) {
+      res.status(400).json({ error: 'Image prompt is required.' });
+      return;
+    }
+    const result = await generateOrEditAgriImage({
+      prompt: prompt.trim(),
+      aspectRatio,
+      referenceImageBase64,
+      referenceMimeType,
+    });
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/video', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { prompt, aspectRatio, imageBase64, imageMimeType } = req.body as {
+      prompt?: string;
+      aspectRatio?: '16:9' | '9:16';
+      imageBase64?: string;
+      imageMimeType?: string;
+    };
+    if (!prompt?.trim()) {
+      res.status(400).json({ error: 'Video prompt is required.' });
+      return;
+    }
+    const result = await generateAgriVideo({
+      prompt: prompt.trim(),
+      aspectRatio,
+      imageBase64,
+      imageMimeType,
+    });
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+app.post('/api/ai/music', aiRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { prompt, mode } = req.body as { prompt?: string; mode?: 'clip' | 'pro' };
+    if (!prompt?.trim()) {
+      res.status(400).json({ error: 'Music prompt is required.' });
+      return;
+    }
+    const result = await generateAgriMusic({
+      prompt: prompt.trim(),
+      mode: mode === 'pro' ? 'pro' : 'clip',
+    });
+    res.json(result);
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
+  }
+});
+
+// Vite / Static Frontend Hosting + Live Voice WebSocket Server
 async function startServer() {
+  const httpServer = http.createServer(app);
+  attachLiveVoiceWebSocket(httpServer);
+
   if (!IS_PROD) {
     const { createServer } = await import('vite');
     const vite = await createServer({
@@ -1333,8 +1993,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Local Farmer Market Information System listening on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`KRISHI SENSE AI listening on http://0.0.0.0:${PORT}`);
   });
 }
 

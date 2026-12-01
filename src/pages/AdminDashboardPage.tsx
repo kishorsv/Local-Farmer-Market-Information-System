@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Database,
 } from 'lucide-react';
 import DashboardLayout, { type SidebarNavItem } from '../layouts/DashboardLayout';
 import AnalyticsChart from '../components/AnalyticsChart';
@@ -17,6 +18,7 @@ import CategorySearchBarChart, {
   type SearchCategoryDemandItem,
   type TopSearchTermItem,
 } from '../components/CategorySearchBarChart';
+import AdminIntelligencePanel from '../components/AdminIntelligencePanel';
 import ConfirmModal from '../components/ConfirmModal';
 import { AvailabilityText } from '../components/CropCard';
 import { api, extractApiError } from '../services/api';
@@ -24,7 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import type { ContactMessage, Crop, Enquiry, User } from '../types';
 
-type AdminTab = 'overview' | 'users' | 'crops' | 'enquiries' | 'contacts';
+type AdminTab = 'overview' | 'intelligence' | 'users' | 'crops' | 'enquiries' | 'contacts';
 
 interface BootstrapStatus {
   envConfigured: boolean;
@@ -361,6 +363,13 @@ export default function AdminDashboardPage() {
       onClick: () => setTab('overview'),
     },
     {
+      id: 'intelligence',
+      label: 'AI & Data Governance',
+      icon: <Database className="w-4 h-4 shrink-0" />,
+      active: tab === 'intelligence',
+      onClick: () => setTab('intelligence'),
+    },
+    {
       id: 'users',
       label: `Users (${usersList.length})`,
       icon: <Users className="w-4 h-4 shrink-0" />,
@@ -396,6 +405,8 @@ export default function AdminDashboardPage() {
       breadcrumb={`Admin / ${tab}`}
       navItems={navItems}
     >
+      {tab === 'intelligence' && <AdminIntelligencePanel />}
+
       {tab === 'overview' && (
         <div className="space-y-8">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
