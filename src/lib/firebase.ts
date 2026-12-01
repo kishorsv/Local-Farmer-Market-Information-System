@@ -10,10 +10,13 @@ import {
   getFirestore,
   doc,
   setDoc,
+  updateDoc,
+  deleteDoc,
   getDocFromServer,
   collection,
   addDoc,
   query,
+  where,
   orderBy,
   limit,
   getDocs,
@@ -226,3 +229,118 @@ export async function saveConversationTurnToFirestore(payload: {
     handleFirestoreError(err, OperationType.CREATE, colPath);
   }
 }
+
+export interface AgriculturalListing {
+  id?: string;
+  uid: string;
+  sellerName: string;
+  category: string;
+  commodity: string;
+  variety?: string;
+  grade?: string;
+  quantity: number;
+  quantityUnit: string;
+  price: number;
+  priceUnit: string;
+  state: string;
+  district: string;
+  imagePath?: string;
+  status: 'active' | 'paused' | 'sold';
+  createdAt: string;
+}
+
+export async function createAgriculturalListing(
+  payload: Omit<AgriculturalListing, 'uid' | 'createdAt' | 'status' | 'sellerName'> & {
+    status?: 'active' | 'paused' | 'sold';
+  }
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Must be signed in as a seller to create a listing.');
+  const colPath = 'listings';
+  try {
+    const docRef = await addDoc(collection(db, 'listings'), {
+      ...payload,
+      uid: user.uid,
+      sellerName: user.displayName || user.email?.split('@')[0] || 'Verified Farmer',
+      status: payload.status || 'active',
+      createdAt: new Date().toISOString(),
+    });
+    return docRef.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, colPath);
+  }
+}
+
+export async function updateAgriculturalListing(
+  listingId: string,
+  ownerUid: string,
+  payload: Partial<AgriculturalListing>
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== ownerUid) {
+    throw new Error('Unauthorized: only the listing owner may update this listing.');
+  }
+  const docPath = `listings/${listingId}`;
+  try {
+    const listingRef = doc(db, 'listings', listingId);
+    await updateDoc(listingRef, {
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteAgriculturalListing(listingId: string, ownerUid: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== ownerUid) {
+    throw new Error('Unauthorized: only the listing owner may delete this listing.');
+  }
+  const docPath = `listings/${listingId}`;
+  try {
+    const listingRef = doc(db, 'listings', listingId);
+    await deleteDoc(listingRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
+}
+
+export async function searchAgriculturalListings(filters: {
+  category?: string;
+  commodity?: string;
+  state?: string;
+  district?: string;
+  limitCount?: number;
+}): Promise<AgriculturalListing[]> {
+  const colPath = 'listings';
+  try {
+    let q = query(
+      collection(db, 'listings'),
+      orderBy('createdAt', 'desc'),
+      limit(filters.limitCount || 50)
+    );
+
+    if (filters.category && filters.category !== 'All') {
+      q = query(q, where('category', '==', filters.category));
+    }
+    if (filters.commodity) {
+      q = query(q, where('commodity', '==', filters.commodity));
+    }
+    if (filters.state && filters.state !== 'All') {
+      q = query(q, where('state', '==', filters.state));
+    }
+    if (filters.district && filters.district !== 'All') {
+      q = query(q, where('district', '==', filters.district));
+    }
+
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<AgriculturalListing, 'id'>),
+    }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, colPath);
+  }
+}
+

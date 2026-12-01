@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
+import { INDIA_STATES_AND_UTS, MAJOR_TALUKS_BY_DISTRICT } from './data/indiaDirectoryData.ts';
+import { MASTER_19_CATEGORIES, buildMasterCropRecords } from './data/cropMasterTaxonomy.ts';
 
 const rawDbPath = process.env.DATABASE_PATH?.trim() || path.resolve(process.cwd(), 'market.db');
 const dbDir = path.dirname(rawDbPath);
@@ -413,11 +415,171 @@ export function initializeDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_recommendations_created ON recommendations(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_enquiries_farmer_status ON enquiries(farmer_id, status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_enquiries_consumer_created ON enquiries(consumer_id, created_at DESC);
+
+    -- All-India Administrative Location Directory (LGD / IGOD reference)
+    CREATE TABLE IF NOT EXISTS india_states (
+      lgd_code TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      entity_type TEXT NOT NULL CHECK(entity_type IN ('State', 'Union Territory')),
+      region TEXT NOT NULL DEFAULT 'India',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS india_districts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      state_lgd_code TEXT NOT NULL REFERENCES india_states(lgd_code) ON DELETE CASCADE,
+      state_name TEXT NOT NULL,
+      name TEXT NOT NULL,
+      lgd_district_code TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      UNIQUE(state_lgd_code, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS india_taluks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      district_id INTEGER NOT NULL REFERENCES india_districts(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      UNIQUE(district_id, name)
+    );
+
+    -- All-India 19-Category Universal Crop & Commodity Taxonomy
+    CREATE TABLE IF NOT EXISTS product_categories (
+      slug TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      domain TEXT NOT NULL DEFAULT 'Biological Crops',
+      description TEXT NOT NULL DEFAULT '',
+      display_order INTEGER NOT NULL DEFAULT 100,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS catalog_crops (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      category_slug TEXT NOT NULL REFERENCES product_categories(slug) ON DELETE RESTRICT,
+      subcategory TEXT NOT NULL DEFAULT '',
+      record_kind TEXT NOT NULL DEFAULT 'biological_crop'
+        CHECK(record_kind IN ('biological_crop', 'planting_material', 'agroforestry_product', 'processed_commodity')),
+      scientific_name TEXT NOT NULL DEFAULT '',
+      kannada_name TEXT NOT NULL DEFAULT '',
+      hindi_name TEXT NOT NULL DEFAULT '',
+      aliases_json TEXT NOT NULL DEFAULT '[]',
+      default_unit TEXT NOT NULL DEFAULT 'quintal',
+      seasons TEXT NOT NULL DEFAULT 'Seasonal',
+      suitable_states_json TEXT NOT NULL DEFAULT '[]',
+      image_url TEXT NOT NULL DEFAULT '',
+      image_status TEXT NOT NULL DEFAULT 'placeholder'
+        CHECK(image_status IN ('verified_image', 'admin_approved', 'licensed_external', 'placeholder', 'missing_image')),
+      source_crop_name TEXT NOT NULL DEFAULT '',
+      market_commodity_mapping TEXT NOT NULL DEFAULT '',
+      cultivation_guide_json TEXT NOT NULL DEFAULT '{}',
+      source_reference TEXT NOT NULL DEFAULT 'e-NAM / ICAR Starting Reference Taxonomy',
+      verification_status TEXT NOT NULL DEFAULT 'catalog_seeded'
+        CHECK(verification_status IN ('verified_reference', 'catalog_seeded', 'needs_review')),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS catalog_varieties (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      crop_id INTEGER NOT NULL REFERENCES catalog_crops(id) ON DELETE CASCADE,
+      variety_name TEXT NOT NULL,
+      grade_notes TEXT NOT NULL DEFAULT 'FAQ / Grade A',
+      UNIQUE(crop_id, variety_name)
+    );
+
+    -- Farmer-to-Company B2B Procurement Network
+    CREATE TABLE IF NOT EXISTS procurement_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      buyer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      company_name TEXT NOT NULL,
+      buyer_type TEXT NOT NULL DEFAULT 'Food Processing',
+      verification_tier TEXT NOT NULL DEFAULT 'registered_company'
+        CHECK(verification_tier IN ('registered_company', 'verification_pending', 'verified_company', 'active_buyer')),
+      commodity TEXT NOT NULL,
+      category_slug TEXT NOT NULL DEFAULT 'vegetables',
+      variety TEXT NOT NULL DEFAULT '',
+      quality_grade TEXT NOT NULL DEFAULT 'Grade A / FAQ',
+      quantity REAL NOT NULL,
+      unit TEXT NOT NULL DEFAULT 'quintal',
+      target_min_price REAL NOT NULL DEFAULT 0,
+      target_max_price REAL NOT NULL DEFAULT 0,
+      delivery_state TEXT NOT NULL,
+      delivery_district TEXT NOT NULL,
+      required_by_date TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'evaluating', 'awarded', 'fulfilled', 'closed')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS procurement_quotes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id INTEGER NOT NULL REFERENCES procurement_requests(id) ON DELETE CASCADE,
+      farmer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      farmer_name TEXT NOT NULL,
+      farm_district TEXT NOT NULL,
+      farm_state TEXT NOT NULL DEFAULT 'Karnataka',
+      offered_quantity REAL NOT NULL,
+      offered_unit TEXT NOT NULL DEFAULT 'quintal',
+      price_per_unit REAL NOT NULL,
+      delivery_included INTEGER NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted', 'shortlisted', 'accepted', 'rejected', 'dispatched', 'delivered')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Marketplace Buyer Offers & Negotiation
+    CREATE TABLE IF NOT EXISTS marketplace_offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      crop_id INTEGER NOT NULL REFERENCES crops(id) ON DELETE CASCADE,
+      buyer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      farmer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      requested_quantity REAL NOT NULL,
+      quantity_unit TEXT NOT NULL DEFAULT 'kg',
+      offered_price REAL NOT NULL,
+      price_unit TEXT NOT NULL DEFAULT 'kg',
+      delivery_preference TEXT NOT NULL DEFAULT 'pickup',
+      message TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'accepted', 'countered', 'rejected', 'completed')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_india_districts_state ON india_districts(state_lgd_code, name);
+    CREATE INDEX IF NOT EXISTS idx_india_districts_name ON india_districts(name);
+    CREATE INDEX IF NOT EXISTS idx_catalog_crops_cat ON catalog_crops(category_slug, name);
+    CREATE INDEX IF NOT EXISTS idx_catalog_crops_name ON catalog_crops(name);
+    CREATE INDEX IF NOT EXISTS idx_catalog_varieties_crop ON catalog_varieties(crop_id);
+    CREATE INDEX IF NOT EXISTS idx_procurement_loc ON procurement_requests(status, delivery_state, delivery_district);
+    CREATE INDEX IF NOT EXISTS idx_procurement_quotes_req ON procurement_quotes(request_id, status);
+    CREATE INDEX IF NOT EXISTS idx_offers_crop ON marketplace_offers(crop_id, status);
+    CREATE INDEX IF NOT EXISTS idx_offers_farmer ON marketplace_offers(farmer_user_id, created_at DESC);
   `);
+
+  // Safe non-destructive column extensions on crops table
+  const extraCropColumns = [
+    "ALTER TABLE crops ADD COLUMN variety TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE crops ADD COLUMN grade TEXT NOT NULL DEFAULT 'Grade A'",
+    "ALTER TABLE crops ADD COLUMN is_sowing_seed INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE crops ADD COLUMN seed_certification TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE crops ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'pickup_or_delivery'",
+  ];
+  for (const stmt of extraCropColumns) {
+    try {
+      db.exec(stmt);
+    } catch {
+      // Column already exists
+    }
+  }
 
   seedInitialData();
   seedSearchLogs();
   seedKrishiIntelligenceData();
+  seedAllIndiaDirectoryAndCatalog();
 }
 
 function seedSearchLogs(): void {
@@ -1024,4 +1186,141 @@ function seedKrishiIntelligenceData(): void {
     ).run(commodities.length * mandis.length * totalDays);
   }
 }
+
+export function seedAllIndiaDirectoryAndCatalog(): {
+  statesLoaded: number;
+  utsLoaded: number;
+  districtsLoaded: number;
+  categoriesLoaded: number;
+  cropsLoaded: number;
+  varietiesLoaded: number;
+} {
+  const existingStates = db.prepare('SELECT COUNT(*) AS count FROM india_states').get() as { count: number };
+  if (existingStates.count < 36) {
+    const insState = db.prepare(
+      `INSERT OR IGNORE INTO india_states (lgd_code, name, entity_type, region) VALUES (?, ?, ?, ?)`
+    );
+    const insDist = db.prepare(
+      `INSERT OR IGNORE INTO india_districts (state_lgd_code, state_name, name, lgd_district_code) VALUES (?, ?, ?, ?)`
+    );
+    const getDistId = db.prepare(
+      `SELECT id FROM india_districts WHERE state_lgd_code = ? AND name = ?`
+    );
+    const insTaluk = db.prepare(
+      `INSERT OR IGNORE INTO india_taluks (district_id, name) VALUES (?, ?)`
+    );
+
+    db.exec('BEGIN TRANSACTION;');
+    try {
+      for (const st of INDIA_STATES_AND_UTS) {
+        insState.run(st.lgdCode, st.name, st.type, st.region);
+        st.districts.forEach((distName, idx) => {
+          const distCode = `${st.lgdCode}${String(idx + 1).padStart(2, '0')}`;
+          insDist.run(st.lgdCode, st.name, distName, distCode);
+          const taluks = MAJOR_TALUKS_BY_DISTRICT[distName];
+          if (taluks && taluks.length > 0) {
+            const row = getDistId.get(st.lgdCode, distName) as { id: number } | undefined;
+            if (row) {
+              for (const tName of taluks) {
+                insTaluk.run(row.id, tName);
+              }
+            }
+          }
+        });
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const existingCats = db.prepare('SELECT COUNT(*) AS count FROM product_categories').get() as { count: number };
+  if (existingCats.count < MASTER_19_CATEGORIES.length) {
+    const insCat = db.prepare(
+      `INSERT OR IGNORE INTO product_categories (slug, name, domain, description, display_order) VALUES (?, ?, ?, ?, ?)`
+    );
+    db.exec('BEGIN TRANSACTION;');
+    try {
+      for (const cat of MASTER_19_CATEGORIES) {
+        insCat.run(cat.slug, cat.name, cat.domain, cat.description, cat.displayOrder);
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const masterCrops = buildMasterCropRecords();
+  const existingCrops = db.prepare('SELECT COUNT(*) AS count FROM catalog_crops').get() as { count: number };
+  if (existingCrops.count < masterCrops.length) {
+    const insCrop = db.prepare(`
+      INSERT OR IGNORE INTO catalog_crops (
+        slug, name, category_slug, subcategory, record_kind, scientific_name,
+        kannada_name, hindi_name, aliases_json, default_unit, seasons,
+        suitable_states_json, image_url, image_status, source_crop_name,
+        market_commodity_mapping, cultivation_guide_json, source_reference, verification_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const getCropId = db.prepare('SELECT id FROM catalog_crops WHERE slug = ?');
+    const insVar = db.prepare(
+      'INSERT OR IGNORE INTO catalog_varieties (crop_id, variety_name) VALUES (?, ?)'
+    );
+
+    db.exec('BEGIN TRANSACTION;');
+    try {
+      for (const c of masterCrops) {
+        insCrop.run(
+          c.slug,
+          c.name,
+          c.categorySlug,
+          c.subcategory,
+          c.recordKind,
+          c.scientificName,
+          c.kannadaName,
+          c.hindiName,
+          JSON.stringify(c.aliases),
+          c.defaultUnit,
+          c.seasons,
+          JSON.stringify(c.suitableStates),
+          c.imageUrl,
+          c.imageStatus,
+          c.sourceCropName,
+          c.marketCommodityMapping,
+          JSON.stringify(c.cultivationGuide || {}),
+          c.sourceReference,
+          c.verificationStatus
+        );
+        const row = getCropId.get(c.slug) as { id: number } | undefined;
+        if (row && c.varieties.length > 0) {
+          for (const v of c.varieties) {
+            insVar.run(row.id, v);
+          }
+        }
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  const statesCount = (db.prepare("SELECT COUNT(*) AS c FROM india_states WHERE entity_type = 'State'").get() as { c: number }).c;
+  const utsCount = (db.prepare("SELECT COUNT(*) AS c FROM india_states WHERE entity_type = 'Union Territory'").get() as { c: number }).c;
+  const districtsCount = (db.prepare('SELECT COUNT(*) AS c FROM india_districts').get() as { c: number }).c;
+  const categoriesCount = (db.prepare('SELECT COUNT(*) AS c FROM product_categories').get() as { c: number }).c;
+  const cropsCount = (db.prepare('SELECT COUNT(*) AS c FROM catalog_crops').get() as { c: number }).c;
+  const varietiesCount = (db.prepare('SELECT COUNT(*) AS c FROM catalog_varieties').get() as { c: number }).c;
+
+  return {
+    statesLoaded: statesCount,
+    utsLoaded: utsCount,
+    districtsLoaded: districtsCount,
+    categoriesLoaded: categoriesCount,
+    cropsLoaded: cropsCount,
+    varietiesLoaded: varietiesCount,
+  };
+}
+
 

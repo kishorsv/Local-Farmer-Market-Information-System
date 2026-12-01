@@ -108,6 +108,55 @@ service cloud.firestore {
         isNonEmptyString(data.createdAt, 64);
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidListing(data) {
+      return hasOnlyAllowedFields([
+          'id', 'uid', 'sellerName', 'category', 'commodity', 'variety', 'grade',
+          'quantity', 'quantityUnit', 'price', 'priceUnit', 'state', 'district',
+          'imagePath', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isNonEmptyString(data.sellerName, 120) &&
+        isNonEmptyString(data.category, 60) &&
+        isNonEmptyString(data.commodity, 80) &&
+        data.quantity is number &&
+        data.quantity > 0 &&
+        data.quantity <= 1000000 &&
+        data.price is number &&
+        data.price >= 0 &&
+        data.price <= 10000000 &&
+        isNonEmptyString(data.state, 60) &&
+        isNonEmptyString(data.district, 60) &&
+        data.status in ['active', 'paused', 'sold'] &&
+        isNonEmptyString(data.createdAt, 64) &&
+        (!('updatedAt' in data) || isNonEmptyString(data.updatedAt, 64)) &&
+        (!('variety' in data) || isBoundedString(data.variety, 80)) &&
+        (!('grade' in data) || isBoundedString(data.grade, 60)) &&
+        (!('quantityUnit' in data) || isNonEmptyString(data.quantityUnit, 30)) &&
+        (!('priceUnit' in data) || isNonEmptyString(data.priceUnit, 30)) &&
+        (!('imagePath' in data) || isBoundedString(data.imagePath, 500));
+    }
+
+    match /listings/{listingId} {
+      allow get: if isAuthenticated() && isValidId(listingId);
+      allow list: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        isValidId(listingId) &&
+        request.resource.data.uid == request.auth.uid &&
+        isValidListing(request.resource.data);
+      allow update: if isAuthenticated() &&
+        isValidId(listingId) &&
+        (resource.data.uid == request.auth.uid || isAdmin()) &&
+        request.resource.data.uid == resource.data.uid &&
+        isValidListing(request.resource.data);
+      allow delete: if isAuthenticated() &&
+        isValidId(listingId) &&
+        (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId) &&

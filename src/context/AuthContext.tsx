@@ -36,7 +36,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithGoogle = useCallback(
     async (preferredRole: 'farmer' | 'consumer' = 'farmer') => {
       const fbUser = await signInWithGooglePopup();
+      const idToken = await fbUser.getIdToken();
       const res = await api.post<{ token: string; user: User }>('/auth/firebase-sync', {
+        id_token: idToken,
         firebase_uid: fbUser.uid,
         email: fbUser.email,
         full_name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Farmer',

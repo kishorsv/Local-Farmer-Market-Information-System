@@ -16,6 +16,30 @@
       },
       "required": ["uid", "displayName", "email", "role", "district", "state", "preferredLanguage", "updatedAt"]
     },
+    "AgriculturalListing": {
+      "title": "AgriculturalListing",
+      "description": "Nationwide agricultural marketplace listing created by a verified seller.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string", "description": "Owner seller Firebase Auth UID" },
+        "sellerName": { "type": "string" },
+        "category": { "type": "string", "enum": ["Vegetables", "Fruits", "Grains and Cereals", "Pulses and Legumes", "Seeds", "Spices", "Commercial Crops", "Other Agricultural Products"] },
+        "commodity": { "type": "string" },
+        "variety": { "type": "string" },
+        "grade": { "type": "string" },
+        "quantity": { "type": "number" },
+        "quantityUnit": { "type": "string" },
+        "price": { "type": "number" },
+        "priceUnit": { "type": "string" },
+        "state": { "type": "string" },
+        "district": { "type": "string" },
+        "imagePath": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "paused", "sold"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "sellerName", "category", "commodity", "quantity", "quantityUnit", "price", "state", "district", "status", "createdAt"]
+    },
     "FarmerPortfolioItem": {
       "title": "FarmerPortfolioItem",
       "description": "Tracked commodity holding in a farmer's crop portfolio for net-return monitoring.",
@@ -82,6 +106,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user profile owned by userId; admins may read/manage."
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/AgriculturalListing" },
+      "description": "Public marketplace agricultural listings indexed by category, commodity, state, district, and owned strictly by seller uid."
     },
     "/users/{userId}/portfolio/{itemId}": {
       "schema": { "$ref": "#/entities/FarmerPortfolioItem" },

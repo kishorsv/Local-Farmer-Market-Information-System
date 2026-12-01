@@ -113,6 +113,91 @@ export function revokeToken(token: string): void {
   }
 }
 
+interface GoogleCertCache {
+  certs: Record<string, string>;
+  expiresAt: number;
+}
+
+let firebaseCertCache: GoogleCertCache = { certs: {}, expiresAt: 0 };
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (firebaseCertCache.expiresAt > now && Object.keys(firebaseCertCache.certs).length > 0) {
+    return firebaseCertCache.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Could not fetch Firebase signing certificates.');
+  }
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = (maxAgeMatch ? Number(maxAgeMatch[1]) : 3600) * 1000;
+  const certs = (await resp.json()) as Record<string, string>;
+  firebaseCertCache = { certs, expiresAt: now + ttlMs };
+  return certs;
+}
+
+export interface VerifiedFirebaseToken {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  name: string;
+  picture: string;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<VerifiedFirebaseToken | null> {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return null;
+    const [headerB64, payloadB64, sigB64] = parts;
+    const header = JSON.parse(base64UrlDecode(headerB64)) as { alg?: string; kid?: string };
+    const payload = JSON.parse(base64UrlDecode(payloadB64)) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+      picture?: string;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp <= nowSec) return null;
+    if (payload.aud !== expectedProjectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
+    if (!payload.sub || !payload.email) return null;
+
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const sigBuf = Buffer.from(sigB64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const valid = verifier.verify(cert, sigBuf);
+    if (!valid) return null;
+
+    return {
+      uid: payload.sub,
+      email: payload.email.trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified),
+      name: payload.name || payload.email.split('@')[0],
+      picture: payload.picture || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {

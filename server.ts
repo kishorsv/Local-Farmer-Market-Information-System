@@ -19,12 +19,14 @@ import {
   safeStringCompare,
   signToken,
   verifyToken,
+  verifyFirebaseIdToken,
   revokeToken,
   requireAuth,
   requireRole,
   sanitizeUser,
   type AuthedRequest,
 } from './server/auth.ts';
+import { registerDirectoryAndProcurementRoutes } from './server/routes/directoryAndProcurement.ts';
 import {
   queryMarketIntelligence,
   normalizeWeightUnit,
@@ -74,11 +76,22 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+const FIREBASE_PROJECT_ID = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    return parsed.projectId || 'savvy-yucca-r4dh4';
+  } catch {
+    return 'savvy-yucca-r4dh4';
+  }
+})();
+
 const ALLOWED_CROP_IMAGES = new Set([
   '/src/assets/images/crop_heirloom_tomatoes_1795954537819.jpg',
   '/src/assets/images/crop_basmati_grains_1795954538550.jpg',
   '/src/assets/images/crop_fresh_greens_1795954538277.jpg',
   '/src/assets/images/crop_orchard_mangoes_1795954539327.jpg',
+  '/src/assets/images/cinematic_onion_vegetable_crates_1796098816364.jpg',
 ]);
 
 function isValidImagePath(imgPath: string): boolean {
@@ -729,6 +742,11 @@ app.post('/api/crops', requireAuth, requireRole('farmer', 'admin'), (req: Authed
   const {
     crop_name,
     category,
+    variety,
+    grade,
+    is_sowing_seed,
+    seed_certification,
+    delivery_mode,
     description,
     image_path,
     price,
@@ -787,15 +805,20 @@ app.post('/api/crops', requireAuth, requireRole('farmer', 'admin'), (req: Authed
   const result = db
     .prepare(
       `INSERT INTO crops (
-        farmer_id, crop_name, category, description, image_path,
-        price, price_unit, quantity, quantity_unit, harvest_date,
+        farmer_id, crop_name, category, variety, grade, is_sowing_seed, seed_certification, delivery_mode,
+        description, image_path, price, price_unit, quantity, quantity_unit, harvest_date,
         quality, village, district, state, availability_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       req.user!.sub,
       crop_name.trim(),
       category.trim(),
+      typeof variety === 'string' ? variety.trim().slice(0, 80) : '',
+      typeof grade === 'string' && grade.trim() ? grade.trim().slice(0, 40) : 'Grade A',
+      is_sowing_seed ? 1 : 0,
+      typeof seed_certification === 'string' ? seed_certification.trim().slice(0, 80) : '',
+      typeof delivery_mode === 'string' && delivery_mode.trim() ? delivery_mode.trim().slice(0, 40) : 'pickup_or_delivery',
       description.trim(),
       chosenImg,
       numericPrice,
@@ -882,9 +905,20 @@ app.put('/api/crops/:id', requireAuth, requireRole('farmer', 'admin'), (req: Aut
     return;
   }
 
+  const variety = typeof body.variety === 'string' ? body.variety.trim().slice(0, 80) : String(curr.variety || '');
+  const grade = typeof body.grade === 'string' && body.grade.trim() ? body.grade.trim().slice(0, 40) : String(curr.grade || 'Grade A');
+  const is_sowing_seed = body.is_sowing_seed !== undefined ? (body.is_sowing_seed ? 1 : 0) : Number(curr.is_sowing_seed || 0);
+  const seed_certification =
+    typeof body.seed_certification === 'string' ? body.seed_certification.trim().slice(0, 80) : String(curr.seed_certification || '');
+  const delivery_mode =
+    typeof body.delivery_mode === 'string' && body.delivery_mode.trim()
+      ? body.delivery_mode.trim().slice(0, 40)
+      : String(curr.delivery_mode || 'pickup_or_delivery');
+
   db.prepare(
     `UPDATE crops
-     SET crop_name = ?, category = ?, description = ?, image_path = ?,
+     SET crop_name = ?, category = ?, variety = ?, grade = ?, is_sowing_seed = ?, seed_certification = ?, delivery_mode = ?,
+         description = ?, image_path = ?,
          price = ?, price_unit = ?, quantity = ?, quantity_unit = ?,
          harvest_date = ?, quality = ?, village = ?, district = ?, state = ?,
          availability_status = ?, updated_at = datetime('now')
@@ -892,6 +926,11 @@ app.put('/api/crops/:id', requireAuth, requireRole('farmer', 'admin'), (req: Aut
   ).run(
     crop_name,
     category,
+    variety,
+    grade,
+    is_sowing_seed,
+    seed_certification,
+    delivery_mode,
     description,
     image_path,
     price,
@@ -1552,29 +1591,32 @@ app.post(
   }
 );
 
-// Sync Firebase Google Sign-In user seamlessly into local SQLite session
-app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Response) => {
-  const { firebase_uid, email, full_name, avatar_url, role } = req.body as {
-    firebase_uid?: string;
-    email?: string;
-    full_name?: string;
-    avatar_url?: string;
+// Sync Firebase Google Sign-In user seamlessly into local SQLite session (verified via Firebase ID token signature)
+app.post('/api/auth/firebase-sync', authRateLimiter, async (req: Request, res: Response) => {
+  const { id_token, role } = req.body as {
+    id_token?: string;
     role?: string;
   };
 
-  if (!firebase_uid?.trim() || !email?.trim()) {
-    res.status(400).json({ error: 'Firebase UID and email are required.' });
+  if (!id_token || typeof id_token !== 'string' || !id_token.trim()) {
+    res.status(401).json({ error: 'Verified Firebase ID token is required for Google sign-in.' });
     return;
   }
 
-  const cleanEmail = email.trim().toLowerCase();
+  const verified = await verifyFirebaseIdToken(id_token.trim(), FIREBASE_PROJECT_ID);
+  if (!verified || !verified.email) {
+    res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+    return;
+  }
+
+  const cleanEmail = verified.email;
   let userRow = db
     .prepare('SELECT * FROM users WHERE lower(email) = ?')
     .get(cleanEmail) as Record<string, unknown> | undefined;
 
   if (!userRow) {
     const assignedRole =
-      cleanEmail === 'kishukishorsv123@gmail.com'
+      cleanEmail === 'kishukishorsv123@gmail.com' && verified.emailVerified
         ? 'admin'
         : role === 'consumer'
         ? 'consumer'
@@ -1586,7 +1628,7 @@ app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Respons
           village, district, state, avatar_url, is_active
         ) VALUES (?, ?, '+91 90000 00000', NULL, ?, '', 'Mysuru', 'Mysuru', 'Karnataka', ?, 1)`
       )
-      .run((full_name || cleanEmail.split('@')[0]).trim(), cleanEmail, assignedRole, avatar_url || '');
+      .run(verified.name.trim(), cleanEmail, assignedRole, verified.picture || '');
     userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(ins.lastInsertRowid)) as Record<
       string,
       unknown
@@ -1605,7 +1647,7 @@ app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Respons
      ON CONFLICT(user_id) DO UPDATE SET firebase_uid = excluded.firebase_uid, updated_at = datetime('now')`
   ).run(
     userId,
-    firebase_uid.trim(),
+    verified.uid,
     String(userRow.district || 'Mysuru'),
     String(userRow.state || 'Karnataka')
   );
@@ -1619,7 +1661,7 @@ app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Respons
     7 * 86400
   );
 
-  recordAuditLog(userId, 'firebase_google_signin', 'auth', `Synced Google profile ${cleanEmail}`, req.ip || '');
+  recordAuditLog(userId, 'firebase_google_signin', 'auth', `Synced verified Google profile ${cleanEmail}`, req.ip || '');
 
   res.json({
     message: 'Signed in with Google.',
@@ -2392,6 +2434,9 @@ app.post('/api/ai/music', aiRateLimiter, async (req: Request, res: Response) => 
     res.status(mapped.status).json({ error: mapped.message, requiresPaidKey: mapped.requiresPaidKey });
   }
 });
+
+// Mount All-India Directory, 19-Category Crop Catalog, Company Procurement & Marketplace Offer Routes
+registerDirectoryAndProcurementRoutes(app);
 
 // Vite / Static Frontend Hosting + Live Voice WebSocket Server + Graceful Shutdown
 async function startServer() {
