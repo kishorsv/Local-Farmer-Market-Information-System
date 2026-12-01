@@ -18,11 +18,12 @@ import {
 } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-import { api, extractApiError } from '../services/api';
+import { api, extractApiError, getAuthToken } from '../services/api';
 import { SUPPORTED_LANGUAGES, useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { saveConversationTurnToFirestore } from '../lib/firebase';
+import { compressImageFile } from '../utils/imageCompression';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -81,6 +82,18 @@ export default function KrishiAiStudioPage() {
   const [district, setDistrict] = useState('Mysuru');
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamStatus, setStreamStatus] = useState('');
+  const [sessionKey] = useState(() => {
+    const saved = window.sessionStorage.getItem('krishi_ai_session_key');
+    if (saved) return saved;
+    const fresh = `krishi_${Date.now().toString(36)}`;
+    window.sessionStorage.setItem('krishi_ai_session_key', fresh);
+    return fresh;
+  });
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
@@ -106,15 +119,18 @@ export default function KrishiAiStudioPage() {
   const liveOutCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
 
-  // Multimodal Media Studio
+  // Multimodal Media Studio + Async Crop Photo Analysis Queue
   const [imagePrompt, setImagePrompt] = useState(
     'Editorial agricultural infographic illustration of fresh Mysuru heirloom tomatoes and ragi harvests at sunrise, clean warm lighting'
   );
   const [imageAspect, setImageAspect] = useState('16:9');
   const [refImageBase64, setRefImageBase64] = useState<string>('');
   const [refImageMime, setRefImageMime] = useState<string>('');
+  const [refCompressionNote, setRefCompressionNote] = useState<string>('');
   const [generatedImage, setGeneratedImage] = useState<string>('');
   const [imageLoading, setImageLoading] = useState(false);
+  const [analysisJobStatus, setAnalysisJobStatus] = useState<string>('');
+  const [analysisResult, setAnalysisResult] = useState<string>('');
 
   const [videoPrompt, setVideoPrompt] = useState(
     'Slow cinematic drone sweep over green terraced Mysuru farmland at golden sunrise with morning mist'
@@ -131,12 +147,64 @@ export default function KrishiAiStudioPage() {
   const [musicLoading, setMusicLoading] = useState(false);
   const [studioNotice, setStudioNotice] = useState('');
 
-  // Cleanup live session on unmount
+  // Load initial paginated conversation history if present
   useEffect(() => {
+    let active = true;
+    api
+      .get<{
+        items: Array<{
+          role: 'user' | 'assistant';
+          content: string;
+          modelUsed?: string;
+          provenance?: string[];
+        }>;
+        pagination: { hasMore: boolean };
+      }>('/ai/conversations', { params: { sessionKey, page: 1, limit: 12 } })
+      .then((res) => {
+        if (!active) return;
+        if (res.data.items.length > 0) {
+          setMessages(res.data.items);
+        }
+        setHistoryHasMore(Boolean(res.data.pagination?.hasMore));
+      })
+      .catch(() => {
+        // Fresh session
+      });
+
     return () => {
+      active = false;
+      streamAbortRef.current?.abort();
       stopLiveVoice();
     };
-  }, []);
+  }, [sessionKey]);
+
+  const loadOlderHistory = async () => {
+    if (loadingHistory || !historyHasMore) return;
+    setLoadingHistory(true);
+    try {
+      const nextPage = historyPage + 1;
+      const res = await api.get<{
+        items: ChatMessage[];
+        pagination: { hasMore: boolean };
+      }>('/ai/conversations', { params: { sessionKey, page: nextPage, limit: 12 } });
+      if (res.data.items.length > 0) {
+        setMessages((prev) => [...res.data.items, ...prev]);
+        setHistoryPage(nextPage);
+      }
+      setHistoryHasMore(Boolean(res.data.pagination?.hasMore));
+    } catch {
+      // Ignore transient error
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
+
+  const cancelCopilotStream = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setSending(false);
+    setStreamStatus('');
+  };
 
   const sendCopilotMessage = async (overrideText?: string) => {
     const query = (overrideText ?? inputText).trim();
@@ -186,48 +254,137 @@ export default function KrishiAiStudioPage() {
           },
         ]);
       } else {
-        const res = await api.post<{
-          reply: string;
-          modelUsed: string;
-          provenance: string[];
-        }>('/ai/chat', {
-          messages: nextMessages.map((m) => ({ role: m.role, content: m.content })),
-          language,
-          model: selectedModel,
-          district,
-        });
-
+        // Real SSE streaming with AbortController cancellation
         setMessages((prev) => [
           ...prev,
-          {
-            role: 'assistant',
-            content: res.data.reply,
-            modelUsed: res.data.modelUsed,
-            provenance: res.data.provenance,
-          },
+          { role: 'assistant', content: '', modelUsed: selectedModel },
         ]);
+        setStreamStatus('Connecting to KRISHI AI tools...');
+        const controller = new AbortController();
+        streamAbortRef.current = controller;
 
-        if (firebaseUid) {
+        const token = getAuthToken();
+        const res = await fetch('/api/ai/chat/stream', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            messages: nextMessages.map((m) => ({ role: m.role, content: m.content })),
+            language,
+            model: selectedModel,
+            district,
+            sessionKey,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok || !res.body) {
+          const errPayload = (await res.json().catch(() => null)) as { error?: string } | null;
+          throw new Error(errPayload?.error || 'Could not reach KRISHI AI streaming service.');
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let accReply = '';
+        let finalModel = selectedModel;
+        let finalProvenance: string[] = [];
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split('\n\n');
+          buffer = events.pop() || '';
+
+          for (const rawEv of events) {
+            const line = rawEv.trim();
+            if (!line.startsWith('data:')) continue;
+            const evt = JSON.parse(line.slice(5).trim()) as {
+              type?: string;
+              status?: string;
+              text?: string;
+              modelUsed?: string;
+              provenance?: string[];
+              error?: string;
+            };
+            if (evt.type === 'status' && evt.status) {
+              setStreamStatus(evt.status);
+            } else if (evt.type === 'chunk' && evt.text) {
+              setStreamStatus('');
+              accReply += evt.text;
+              const snap = accReply;
+              setMessages((prev) => {
+                const copy = [...prev];
+                copy[copy.length - 1] = {
+                  role: 'assistant',
+                  content: snap,
+                  modelUsed: finalModel,
+                  provenance: finalProvenance.length ? finalProvenance : undefined,
+                };
+                return copy;
+              });
+            } else if (evt.type === 'done') {
+              finalModel = evt.modelUsed || selectedModel;
+              finalProvenance = evt.provenance || [];
+              const snap = accReply;
+              setMessages((prev) => {
+                const copy = [...prev];
+                copy[copy.length - 1] = {
+                  role: 'assistant',
+                  content: snap,
+                  modelUsed: finalModel,
+                  provenance: finalProvenance,
+                };
+                return copy;
+              });
+            } else if (evt.type === 'error') {
+              throw new Error(evt.error || 'KRISHI AI streaming error.');
+            }
+          }
+        }
+
+        if (firebaseUid && accReply) {
           void saveConversationTurnToFirestore({
             language,
-            modelUsed: res.data.modelUsed,
+            modelUsed: finalModel,
             question: query,
-            answer: res.data.reply,
+            answer: accReply,
           }).catch(() => {});
         }
       }
     } catch (err) {
-      const msg = extractApiError(err, 'Could not reach KRISHI AI right now.');
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: msg,
-          provenance: ['Service Notice'],
-        },
-      ]);
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setMessages((prev) => {
+          const copy = [...prev];
+          const last = copy[copy.length - 1];
+          if (last && last.role === 'assistant' && !last.content) {
+            copy[copy.length - 1] = {
+              role: 'assistant',
+              content: 'Response generation stopped.',
+              provenance: ['Cancelled by user'],
+            };
+          }
+          return copy;
+        });
+      } else {
+        const msg = extractApiError(err, 'Could not reach KRISHI AI right now.');
+        setMessages((prev) => {
+          const copy = [...prev];
+          const last = copy[copy.length - 1];
+          if (last && last.role === 'assistant' && !last.content) {
+            copy[copy.length - 1] = { role: 'assistant', content: msg, provenance: ['Service Notice'] };
+            return copy;
+          }
+          return [...prev, { role: 'assistant', content: msg, provenance: ['Service Notice'] }];
+        });
+      }
     } finally {
+      streamAbortRef.current = null;
       setSending(false);
+      setStreamStatus('');
     }
   };
 
@@ -380,17 +537,68 @@ export default function KrishiAiStudioPage() {
     setLiveConnected(false);
   }
 
-  const handleUploadReferenceImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadReferenceImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      const base64 = dataUrl.split(',')[1] || '';
-      setRefImageBase64(base64);
-      setRefImageMime(file.type || 'image/jpeg');
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file, { maxDimension: 1024, quality: 0.78 });
+      setRefImageBase64(compressed.base64);
+      setRefImageMime(compressed.mimeType);
+      const origKb = Math.max(1, Math.round(compressed.originalBytes / 1024));
+      const compKb = Math.max(1, Math.round(compressed.compressedBytes / 1024));
+      setRefCompressionNote(`${compKb} KB (compressed from ${origKb} KB)`);
+    } catch {
+      showToast('Could not read selected image file.', 'error');
+    }
+  };
+
+  // Non-blocking background queue analysis for crop photos (returns 202 + polls status)
+  const handleAnalyzeCropPhotoAsync = async () => {
+    if (!refImageBase64) {
+      setStudioNotice('Upload a crop or produce photo first to run background AI grading analysis.');
+      return;
+    }
+    setStudioNotice('');
+    setAnalysisResult('');
+    setAnalysisJobStatus('Queued in background worker...');
+    try {
+      const enq = await api.post<{ job: { id: string; status: string } }>('/ai/jobs', {
+        type: 'crop_image_analysis',
+        imageBase64: refImageBase64,
+        mimeType: refImageMime || 'image/webp',
+        language,
+        district,
+      });
+      const jobId = enq.data.job.id;
+      setAnalysisJobStatus(`Job ${jobId} running asynchronously...`);
+
+      for (let attempt = 0; attempt < 30; attempt++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const poll = await api.get<{
+          job: {
+            status: 'queued' | 'running' | 'completed' | 'failed';
+            result?: { analysis?: string };
+            error?: string;
+            runMs?: number | null;
+          };
+        }>(`/ai/jobs/${jobId}`);
+        const job = poll.data.job;
+        if (job.status === 'completed') {
+          setAnalysisResult(job.result?.analysis || 'Crop inspection complete.');
+          setAnalysisJobStatus(`Completed in ${job.runMs ?? 0} ms (non-blocking worker).`);
+          return;
+        }
+        if (job.status === 'failed') {
+          setStudioNotice(job.error || 'Background crop analysis failed.');
+          setAnalysisJobStatus('');
+          return;
+        }
+      }
+      setAnalysisJobStatus('Job is still running in the background; check again shortly.');
+    } catch (err) {
+      setStudioNotice(extractApiError(err, 'Could not enqueue background crop analysis.'));
+      setAnalysisJobStatus('');
+    }
   };
 
   const handleGenerateImage = async () => {
@@ -451,9 +659,9 @@ export default function KrishiAiStudioPage() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Header & Mode Switch */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-emerald-500/20">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[#8CE6B4]/16">
           <div>
-            <p className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+            <p className="text-xs font-mono uppercase tracking-wider text-[#8CE6B4]">
               PILLAR E · MULTILINGUAL KRISHI AI COPILOT & MULTIMODAL STUDIO
             </p>
             <h1 className="font-display text-3xl font-bold text-white tracking-tight mt-1">
@@ -475,8 +683,8 @@ export default function KrishiAiStudioPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
                     activeTab === tab.id
-                      ? 'bg-emerald-500 text-[#071A13]'
-                      : 'bg-[#0B241B] text-emerald-100/80 border border-emerald-500/25 hover:border-emerald-400'
+                      ? 'bg-[#42D392] text-[#071A13]'
+                      : 'bg-[#102B20] text-emerald-100/80 border border-emerald-500/25 hover:border-emerald-400'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
@@ -488,7 +696,7 @@ export default function KrishiAiStudioPage() {
         </div>
 
         {/* Language & District Context Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#0B241B] border border-emerald-500/20 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#102B20] border border-[#8CE6B4]/16 px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-mono uppercase text-emerald-100/60">Language:</span>
             {SUPPORTED_LANGUAGES.map((l) => (
@@ -498,8 +706,8 @@ export default function KrishiAiStudioPage() {
                 onClick={() => setLanguage(l.code)}
                 className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
                   language === l.code
-                    ? 'bg-emerald-500 text-[#071A13]'
-                    : 'bg-[#071A13] text-emerald-100/80 border border-emerald-500/20'
+                    ? 'bg-[#42D392] text-[#071A13]'
+                    : 'bg-[#071A13] text-emerald-100/80 border border-[#8CE6B4]/16'
                 }`}
               >
                 {l.nativeLabel}
@@ -527,9 +735,9 @@ export default function KrishiAiStudioPage() {
         {activeTab === 'copilot' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-4 space-y-4">
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                 <div>
-                  <label className="block text-xs font-mono uppercase text-cyan-300 mb-1.5">
+                  <label className="block text-xs font-mono uppercase text-[#8CE6B4] mb-1.5">
                     Intelligence Mode
                   </label>
                   <div className="space-y-2">
@@ -561,12 +769,12 @@ export default function KrishiAiStudioPage() {
                           onClick={() => setGroundingMode(mode.id)}
                           className={`w-full text-left rounded-xl p-3 border transition-colors ${
                             groundingMode === mode.id
-                              ? 'bg-emerald-500/15 border-emerald-400'
-                              : 'bg-[#071A13] border-emerald-500/20 hover:border-emerald-500/40'
+                              ? 'bg-[#42D392]/15 border-emerald-400'
+                              : 'bg-[#071A13] border-[#8CE6B4]/16 hover:border-emerald-500/40'
                           }`}
                         >
                           <p className="text-sm font-semibold text-white inline-flex items-center gap-1.5">
-                            <Icon className="w-4 h-4 text-cyan-300" />
+                            <Icon className="w-4 h-4 text-[#8CE6B4]" />
                             <span>{mode.label}</span>
                           </p>
                           <p className="text-xs text-emerald-100/65 mt-0.5">{mode.desc}</p>
@@ -616,8 +824,20 @@ export default function KrishiAiStudioPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-8 rounded-2xl bg-[#0B241B] border border-emerald-500/20 flex flex-col h-[620px]">
+            <div className="lg:col-span-8 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 flex flex-col h-[620px]">
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {historyHasMore && (
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={loadingHistory}
+                      onClick={() => void loadOlderHistory()}
+                      className="px-3 py-1.5 rounded-lg bg-[#071A13] border border-[#8CE6B4]/25 text-xs text-[#8CE6B4] hover:border-[#42D392] disabled:opacity-50"
+                    >
+                      {loadingHistory ? 'Loading earlier messages...' : 'Load Earlier Conversation History'}
+                    </button>
+                  </div>
+                )}
                 {messages.map((m, i) => (
                   <div
                     key={i}
@@ -626,15 +846,15 @@ export default function KrishiAiStudioPage() {
                     <div
                       className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                         m.role === 'user'
-                          ? 'bg-emerald-500 text-[#071A13] font-medium'
-                          : 'bg-[#071A13] border border-emerald-500/20 text-emerald-50'
+                          ? 'bg-[#42D392] text-[#071A13] font-medium'
+                          : 'bg-[#071A13] border border-[#8CE6B4]/16 text-emerald-50'
                       }`}
                     >
                       {m.content}
 
                       {m.sources && m.sources.length > 0 && (
-                        <div className="mt-3 pt-2.5 border-t border-emerald-500/20 space-y-1">
-                          <p className="text-[11px] font-mono uppercase text-cyan-300">
+                        <div className="mt-3 pt-2.5 border-t border-[#8CE6B4]/16 space-y-1">
+                          <p className="text-[11px] font-mono uppercase text-[#8CE6B4]">
                             Verified Web Sources
                           </p>
                           {m.sources.map((s) => (
@@ -653,8 +873,8 @@ export default function KrishiAiStudioPage() {
                       )}
 
                       {m.places && m.places.length > 0 && (
-                        <div className="mt-3 pt-2.5 border-t border-emerald-500/20 space-y-1">
-                          <p className="text-[11px] font-mono uppercase text-cyan-300">
+                        <div className="mt-3 pt-2.5 border-t border-[#8CE6B4]/16 space-y-1">
+                          <p className="text-[11px] font-mono uppercase text-[#8CE6B4]">
                             Google Maps Places
                           </p>
                           {m.places.map((p, idx) => (
@@ -682,8 +902,8 @@ export default function KrishiAiStudioPage() {
                   </div>
                 ))}
                 {sending && (
-                  <p className="text-xs font-mono text-cyan-300">
-                    KRISHI AI is checking agricultural tools and composing advice...
+                  <p className="text-xs font-mono text-[#8CE6B4]">
+                    {streamStatus || 'KRISHI AI is streaming agricultural advice...'}
                   </p>
                 )}
               </div>
@@ -693,7 +913,7 @@ export default function KrishiAiStudioPage() {
                   e.preventDefault();
                   void sendCopilotMessage();
                 }}
-                className="p-4 border-t border-emerald-500/20 flex items-center gap-2"
+                className="p-4 border-t border-[#8CE6B4]/16 flex items-center gap-2"
               >
                 <button
                   type="button"
@@ -714,14 +934,25 @@ export default function KrishiAiStudioPage() {
                   placeholder="Ask about mandi net returns, weather harvest timing, or crop prices..."
                   className="flex-1 rounded-lg bg-[#071A13] border border-emerald-500/30 px-3.5 py-2.5 text-sm text-white placeholder:text-emerald-100/40 focus:outline-none focus:border-emerald-400"
                 />
-                <button
-                  type="submit"
-                  disabled={sending || !inputText.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-500 text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors disabled:opacity-50"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Send</span>
-                </button>
+                {sending && groundingMode === 'tools' ? (
+                  <button
+                    type="button"
+                    onClick={cancelCopilotStream}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-200 text-sm font-bold hover:bg-amber-500/30 transition-colors"
+                  >
+                    <Square className="w-4 h-4" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={sending || !inputText.trim()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#42D392] text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Send</span>
+                  </button>
+                )}
               </form>
             </div>
           </div>
@@ -729,10 +960,10 @@ export default function KrishiAiStudioPage() {
 
         {/* TAB 2: LIVE VOICE CONVERSATION (GEMINI 3.8 LIVE) */}
         {activeTab === 'live' && (
-          <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-6 sm:p-8 space-y-6">
+          <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-6 sm:p-8 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <p className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+                <p className="text-xs font-mono uppercase tracking-wider text-[#8CE6B4]">
                   REAL-TIME LOW-LATENCY VOICE BRIDGE · GEMINI 3.8 LIVE
                 </p>
                 <h2 className="font-display text-2xl font-bold text-white mt-1">
@@ -754,7 +985,7 @@ export default function KrishiAiStudioPage() {
                 <button
                   type="button"
                   onClick={() => void startLiveVoice()}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-emerald-500 text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#42D392] text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors"
                 >
                   <Mic className="w-4 h-4" />
                   <span>Start Live Voice ({language.toUpperCase()})</span>
@@ -762,7 +993,7 @@ export default function KrishiAiStudioPage() {
               )}
             </div>
 
-            <div className="rounded-xl bg-[#071A13] border border-emerald-500/20 p-5 min-h-[260px] space-y-3">
+            <div className="rounded-xl bg-[#071A13] border border-[#8CE6B4]/16 p-5 min-h-[260px] space-y-3">
               <div className="flex items-center justify-between text-xs text-emerald-100/60">
                 <span>Live Bidirectional Transcript (16 kHz PCM In / 24 kHz PCM Out)</span>
                 {liveConnected ? (
@@ -786,8 +1017,8 @@ export default function KrishiAiStudioPage() {
                       key={idx}
                       className={`text-sm rounded-lg px-3 py-2 ${
                         tItem.who === 'you'
-                          ? 'bg-emerald-500/15 text-emerald-100'
-                          : 'bg-[#0B241B] text-cyan-100'
+                          ? 'bg-[#42D392]/15 text-emerald-100'
+                          : 'bg-[#102B20] text-cyan-100'
                       }`}
                     >
                       <span className="font-mono text-[11px] uppercase mr-2 opacity-70">
@@ -811,33 +1042,55 @@ export default function KrishiAiStudioPage() {
               </div>
             )}
 
-            <div className="rounded-xl bg-[#0B241B] border border-emerald-500/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-emerald-100/80">
-              <div className="flex items-center gap-2">
-                <Upload className="w-4 h-4 text-cyan-300" />
-                <span>
-                  Optional Reference Crop Photo (used for Image Editing or Image-to-Video Animation):{' '}
-                  <strong className="text-white">
-                    {refImageBase64 ? 'Photo attached' : 'None uploaded'}
-                  </strong>
-                </span>
+            <div className="rounded-xl bg-[#102B20] border border-[#8CE6B4]/16 p-4 space-y-3 text-xs text-emerald-100/80">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-[#8CE6B4]" />
+                  <span>
+                    Client-Compressed Crop Photo (WebP/JPEG · Async Grading, Image Editing, or Animation):{' '}
+                    <strong className="text-white">
+                      {refImageBase64 ? `Ready · ${refCompressionNote || 'Photo attached'}` : 'None uploaded'}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleUploadReferenceImage(e)}
+                    className="text-xs text-emerald-100 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-[#42D392] file:text-[#071A13] file:font-semibold"
+                  />
+                  {refImageBase64 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAnalyzeCropPhotoAsync()}
+                      className="px-3 py-1.5 rounded-lg bg-[#071A13] border border-[#42D392]/50 text-[#42D392] font-semibold hover:bg-[#42D392] hover:text-[#071A13] transition-colors"
+                    >
+                      Analyze Crop Photo (Async Queue)
+                    </button>
+                  )}
+                </div>
               </div>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={handleUploadReferenceImage}
-                className="text-xs text-emerald-100 file:mr-3 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-emerald-500 file:text-[#071A13] file:font-semibold"
-              />
+
+              {analysisJobStatus && (
+                <p className="text-[11px] font-mono text-[#8CE6B4]">{analysisJobStatus}</p>
+              )}
+              {analysisResult && (
+                <div className="rounded-xl bg-[#071A13] border border-[#42D392]/30 p-4 text-xs text-emerald-50 whitespace-pre-wrap leading-relaxed">
+                  {analysisResult}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Image Create & Edit (gemini-nano-banana-2.1) */}
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-base font-bold text-white inline-flex items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-emerald-400" />
                     <span>Create & Edit Visuals</span>
                   </h3>
-                  <span className="text-[11px] font-mono text-cyan-300">nano-banana-2.1</span>
+                  <span className="text-[11px] font-mono text-[#8CE6B4]">nano-banana-2.1</span>
                 </div>
                 <textarea
                   rows={3}
@@ -860,7 +1113,7 @@ export default function KrishiAiStudioPage() {
                     type="button"
                     onClick={() => void handleGenerateImage()}
                     disabled={imageLoading}
-                    className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#42D392] text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
                   >
                     {imageLoading ? 'Generating...' : refImageBase64 ? 'Edit Photo' : 'Generate Image'}
                   </button>
@@ -875,13 +1128,13 @@ export default function KrishiAiStudioPage() {
               </div>
 
               {/* Video & Image-to-Video (gemini-omni-1.2-flash) */}
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-base font-bold text-white inline-flex items-center gap-2">
-                    <Film className="w-4 h-4 text-cyan-300" />
+                    <Film className="w-4 h-4 text-[#8CE6B4]" />
                     <span>Agri Video & Animation</span>
                   </h3>
-                  <span className="text-[11px] font-mono text-cyan-300">omni-1.2-flash</span>
+                  <span className="text-[11px] font-mono text-[#8CE6B4]">omni-1.2-flash</span>
                 </div>
                 <textarea
                   rows={3}
@@ -902,7 +1155,7 @@ export default function KrishiAiStudioPage() {
                     type="button"
                     onClick={() => void handleGenerateVideo()}
                     disabled={videoLoading}
-                    className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#42D392] text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
                   >
                     {videoLoading ? 'Rendering...' : refImageBase64 ? 'Animate Photo' : 'Generate Video'}
                   </button>
@@ -917,13 +1170,13 @@ export default function KrishiAiStudioPage() {
               </div>
 
               {/* Agri Radio Music (Lyria 3) */}
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-base font-bold text-white inline-flex items-center gap-2">
                     <Music className="w-4 h-4 text-emerald-400" />
                     <span>Farm Radio & Music</span>
                   </h3>
-                  <span className="text-[11px] font-mono text-cyan-300">lyria-3</span>
+                  <span className="text-[11px] font-mono text-[#8CE6B4]">lyria-3</span>
                 </div>
                 <textarea
                   rows={3}
@@ -944,7 +1197,7 @@ export default function KrishiAiStudioPage() {
                     type="button"
                     onClick={() => void handleGenerateMusic()}
                     disabled={musicLoading}
-                    className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#42D392] text-[#071A13] text-xs font-bold hover:bg-emerald-400 disabled:opacity-60"
                   >
                     {musicLoading ? 'Composing...' : 'Generate Audio'}
                   </button>

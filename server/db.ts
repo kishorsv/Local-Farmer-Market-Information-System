@@ -8,9 +8,81 @@ if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
 }
 
+export const dbPath = rawDbPath;
 export const db = new DatabaseSync(rawDbPath);
 db.exec('PRAGMA foreign_keys = ON;');
 db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA synchronous = NORMAL;');
+db.exec('PRAGMA temp_store = MEMORY;');
+db.exec('PRAGMA cache_size = -32000;');
+db.exec('PRAGMA mmap_size = 134217728;');
+db.exec('PRAGMA busy_timeout = 5000;');
+
+export function getDbHealthStats() {
+  const started = process.hrtime.bigint();
+  const ping = db.prepare('SELECT 1 AS ok').get() as { ok: number };
+  const pingMs = Number((Number(process.hrtime.bigint() - started) / 1_000_000).toFixed(2));
+  const journalModeRow = db.prepare('PRAGMA journal_mode;').get() as Record<string, unknown>;
+  const journalMode = String(Object.values(journalModeRow || {})[0] || 'unknown');
+
+  let fileSizeBytes = 0;
+  let walSizeBytes = 0;
+  try {
+    fileSizeBytes = fs.statSync(rawDbPath).size;
+  } catch {
+    fileSizeBytes = 0;
+  }
+  try {
+    walSizeBytes = fs.statSync(`${rawDbPath}-wal`).size;
+  } catch {
+    walSizeBytes = 0;
+  }
+
+  const counts = db
+    .prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM users) AS users,
+        (SELECT COUNT(*) FROM crops) AS crops,
+        (SELECT COUNT(*) FROM market_prices) AS marketPrices,
+        (SELECT COUNT(*) FROM enquiries) AS enquiries,
+        (SELECT COUNT(*) FROM conversations) AS conversations`
+    )
+    .get() as Record<string, number>;
+
+  return {
+    connected: ping?.ok === 1,
+    pingMs,
+    journalMode,
+    fileSizeMb: Number((fileSizeBytes / (1024 * 1024)).toFixed(2)),
+    walSizeMb: Number((walSizeBytes / (1024 * 1024)).toFixed(2)),
+    counts,
+  };
+}
+
+export function checkpointDatabase(): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // Best-effort checkpoint during shutdown
+  }
+}
+
+export function createSafeDatabaseBackup(): { backupFile: string; sizeMb: number } {
+  const backupsDir = path.resolve(process.cwd(), 'backups');
+  if (!fs.existsSync(backupsDir)) {
+    fs.mkdirSync(backupsDir, { recursive: true });
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupFile = path.join(backupsDir, `market-backup-${stamp}.db`);
+  // Safe parameterized-free filename generated strictly from ISO timestamp (no user input)
+  const escaped = backupFile.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escaped}';`);
+  const sizeBytes = fs.existsSync(backupFile) ? fs.statSync(backupFile).size : 0;
+  return {
+    backupFile: path.basename(backupFile),
+    sizeMb: Number((sizeBytes / (1024 * 1024)).toFixed(2)),
+  };
+}
 
 export function initializeDatabase(): void {
   db.exec(`
@@ -329,10 +401,18 @@ export function initializeDatabase(): void {
 
     CREATE INDEX IF NOT EXISTS idx_market_prices_lookup ON market_prices(commodity_id, mandi_id, observation_date);
     CREATE INDEX IF NOT EXISTS idx_market_prices_date ON market_prices(observation_date);
+    CREATE INDEX IF NOT EXISTS idx_market_prices_comp_date_mandi ON market_prices(commodity_id, observation_date DESC, mandi_id);
     CREATE INDEX IF NOT EXISTS idx_market_arrivals_lookup ON market_arrivals(commodity_id, mandi_id, observation_date);
     CREATE INDEX IF NOT EXISTS idx_weather_district ON weather_records(district, retrieved_at);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_crops_status_created ON crops(availability_status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_crops_category_status ON crops(category, availability_status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_conversations_session_created ON conversations(session_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_conversations_user_created ON conversations(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_recommendations_created ON recommendations(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_enquiries_farmer_status ON enquiries(farmer_id, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_enquiries_consumer_created ON enquiries(consumer_id, created_at DESC);
   `);
 
   seedInitialData();

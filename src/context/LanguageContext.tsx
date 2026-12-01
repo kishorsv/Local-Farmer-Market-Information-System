@@ -6,15 +6,16 @@ export interface LanguageOption {
   code: SupportedLanguage;
   label: string;
   nativeLabel: string;
+  shortCode: string;
   region: string;
 }
 
 export const SUPPORTED_LANGUAGES: LanguageOption[] = [
-  { code: 'en', label: 'English', nativeLabel: 'English', region: 'India' },
-  { code: 'kn', label: 'Kannada', nativeLabel: 'ಕನ್ನಡ', region: 'Mysuru · Karnataka' },
-  { code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी', region: 'Pan-India' },
-  { code: 'ta', label: 'Tamil', nativeLabel: 'தமிழ்', region: 'South Corridor' },
-  { code: 'te', label: 'Telugu', nativeLabel: 'తెలుగు', region: 'Deccan Corridor' },
+  { code: 'en', label: 'English', nativeLabel: 'English', shortCode: 'EN', region: 'India' },
+  { code: 'kn', label: 'Kannada', nativeLabel: 'ಕನ್ನಡ', shortCode: 'ಕನ್ನಡ', region: 'Mysuru · Karnataka' },
+  { code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी', shortCode: 'हिन्दी', region: 'Pan-India' },
+  { code: 'ta', label: 'Tamil', nativeLabel: 'தமிழ்', shortCode: 'தமிழ்', region: 'South Corridor' },
+  { code: 'te', label: 'Telugu', nativeLabel: 'తెలుగు', shortCode: 'తెలుగు', region: 'Deccan Corridor' },
 ];
 
 interface TranslationBundle {
@@ -23,11 +24,17 @@ interface TranslationBundle {
   heroSubtitle: string;
   ctaOptimizer: string;
   ctaIntelligence: string;
+  ctaMeetAi: string;
+  navHome: string;
   navIntelligence: string;
+  navMarketInsights: string;
   navOptimizer: string;
+  navWeather: string;
+  navAbout: string;
   navTwin: string;
   navMarketplace: string;
   navCopilot: string;
+  explorePlatform: string;
   signIn: string;
   farmerPortal: string;
   adminConsole: string;
@@ -37,35 +44,47 @@ interface TranslationBundle {
 
 const TRANSLATIONS: Record<SupportedLanguage, TranslationBundle> = {
   en: {
-    brandTagline: 'Intelligence That Grows With Every Farmer.',
-    heroTitle: 'From Market Uncertainty to Intelligent Decisions.',
+    brandTagline: 'Grow Smarter. Harvest Better.',
+    heroTitle: 'Grow Smarter. Harvest Better.',
     heroSubtitle:
-      'Compare Karnataka mandis by real net return after transport, inspect transparent price forecasts with uncertainty bands, monitor live Mysuru weather risks, and consult KRISHI AI in your language.',
-    ctaOptimizer: 'Open Mandi Optimizer',
-    ctaIntelligence: 'Explore Market Brain',
+      'Transform agricultural uncertainty into intelligent decisions. Discover better markets, understand price movements and unlock smarter farming opportunities with AI.',
+    ctaOptimizer: 'Open Smart Mandi',
+    ctaIntelligence: 'Explore Intelligence',
+    ctaMeetAi: 'Meet KRISHI AI',
+    navHome: 'Home',
     navIntelligence: 'Intelligence',
-    navOptimizer: 'Mandi Optimizer',
+    navMarketInsights: 'Market Insights',
+    navOptimizer: 'Smart Mandi',
+    navWeather: 'Weather',
+    navAbout: 'About',
     navTwin: 'Digital Twin',
     navMarketplace: 'Marketplace',
     navCopilot: 'KRISHI AI',
+    explorePlatform: 'Explore Platform',
     signIn: 'Sign In',
-    farmerPortal: 'Command Center',
-    adminConsole: 'Admin Console',
-    myDashboard: 'My Dashboard',
+    farmerPortal: 'Farmer Portal',
+    adminConsole: 'Admin',
+    myDashboard: 'Dashboard',
     sampleAsk: 'Where should I sell 15 quintals of Tomato from Mysuru today for highest net return?',
   },
   kn: {
-    brandTagline: 'ಪ್ರತಿ ರೈತನೊಂದಿಗೆ ಬೆಳೆಯುವ ಬುದ್ಧಿವಂತಿಕೆ.',
-    heroTitle: 'ಮಾರುಕಟ್ಟೆ ಅನಿಶ್ಚಿತತೆಯಿಂದ ಬುದ್ಧಿವಂತ ನಿರ್ಧಾರಗಳತ್ತ.',
+    brandTagline: 'ಬುದ್ಧಿವಂತಿಕೆಯಿಂದ ಬೆಳೆಯಿರಿ. ಉತ್ತಮ ಫಸಲು ಪಡೆಯಿರಿ.',
+    heroTitle: 'ಬುದ್ಧಿವಂತಿಕೆಯಿಂದ ಬೆಳೆಯಿರಿ. ಉತ್ತಮ ಫಸಲು ಪಡೆಯಿರಿ.',
     heroSubtitle:
-      'ಸಾರಿಗೆ ವೆಚ್ಚದ ನಂತರ ನಿಜವಾದ ನಿವ್ವಳ ಆದಾಯದ ಆಧಾರದ ಮೇಲೆ ಕರ್ನಾಟಕದ ಮಂಡಿಗಳನ್ನು ಹೋಲಿಸಿ, ಬೆಲೆ ಮುನ್ಸೂಚನೆ ಮತ್ತು ಮೈಸೂರು ಹವಾಮಾನ ಅಪಾಯಗಳನ್ನು ಪರಿಶೀಲಿಸಿ, ಹಾಗೂ ಕನ್ನಡದಲ್ಲಿ ಕೃಷಿ AI ಸಲಹೆ ಪಡೆಯಿರಿ.',
-    ctaOptimizer: 'ಮಂಡಿ ಲಾಭ ಲೆಕ್ಕಾಚಾರ',
-    ctaIntelligence: 'ಮಾರುಕಟ್ಟೆ ಬುದ್ಧಿವಂತಿಕೆ',
-    navIntelligence: 'ಮಾರುಕಟ್ಟೆ',
-    navOptimizer: 'ಮಂಡಿ ಲಾಭ',
+      'ಕೃಷಿ ಮಾರುಕಟ್ಟೆಯ ಅನಿಶ್ಚಿತತೆಯನ್ನು ಸ್ಪಷ್ಟ ನಿರ್ಧಾರಗಳಾಗಿ ಪರಿವರ್ತಿಸಿ. ಉತ್ತಮ ಮಂಡಿಗಳನ್ನು ಹುಡುಕಿ, ಬೆಲೆ ಬದಲಾವಣೆಗಳನ್ನು ತಿಳಿಯಿರಿ ಮತ್ತು AI ನೆರವಿನೊಂದಿಗೆ ಹೆಚ್ಚಿನ ನಿವ್ವಳ ಆದಾಯ ಪಡೆಯಿರಿ.',
+    ctaOptimizer: 'ಸ್ಮಾರ್ಟ್ ಮಂಡಿ ತೆರೆಯಿರಿ',
+    ctaIntelligence: 'ಬುದ್ಧಿವಂತಿಕೆ ನೋಡಿ',
+    ctaMeetAi: 'ಕೃಷಿ AI ಭೇಟಿ ಮಾಡಿ',
+    navHome: 'ಮುಖಪುಟ',
+    navIntelligence: 'ಬುದ್ಧಿವಂತಿಕೆ',
+    navMarketInsights: 'ಮಾರುಕಟ್ಟೆ',
+    navOptimizer: 'ಸ್ಮಾರ್ಟ್ ಮಂಡಿ',
+    navWeather: 'ಹವಾಮಾನ',
+    navAbout: 'ನಮ್ಮ ಬಗ್ಗೆ',
     navTwin: 'ಡಿಜಿಟಲ್ ಟ್ವಿನ್',
     navMarketplace: 'ಮಾರಾಟ ಕೇಂದ್ರ',
     navCopilot: 'ಕೃಷಿ AI',
+    explorePlatform: 'ಪ್ಲಾಟ್‌ಫಾರ್ಮ್',
     signIn: 'ಲಾಗಿನ್',
     farmerPortal: 'ರೈತ ಕೇಂದ್ರ',
     adminConsole: 'ಆಡಳಿತ',
@@ -73,35 +92,47 @@ const TRANSLATIONS: Record<SupportedLanguage, TranslationBundle> = {
     sampleAsk: 'ಮೈಸೂರಿನಿಂದ 15 ಕ್ವಿಂಟಾಲ್ ಟೊಮೆಟೊ ಇಂದು ಯಾವ ಮಂಡಿಯಲ್ಲಿ ಮಾರಾಟ ಮಾಡಿದರೆ ಹೆಚ್ಚು ನಿವ್ವಳ ಲಾಭ?',
   },
   hi: {
-    brandTagline: 'हर किसान के साथ बढ़ने वाली कृषि बुद्धिमत्ता।',
-    heroTitle: 'बाजार की अनिश्चितता से सटीक निर्णयों की ओर।',
+    brandTagline: 'समझदारी से उगाएं। बेहतर फसल पाएं।',
+    heroTitle: 'समझदारी से उगाएं। बेहतर फसल पाएं।',
     heroSubtitle:
-      'परिवहन और मंडी शुल्क के बाद शुद्ध लाभ के आधार पर मंडियों की तुलना करें, पारदर्शी मूल्य पूर्वानुमान देखें, मौसम जोखिम समझें और अपनी भाषा में कृषि AI से सलाह लें।',
-    ctaOptimizer: 'मंडी लाभ ऑप्टिमाइज़र',
-    ctaIntelligence: 'बाजार बुद्धिमत्ता',
-    navIntelligence: 'बाजार डेटा',
-    navOptimizer: 'मंडी लाभ',
+      'कृषि बाजार की अनिश्चितता को सटीक निर्णयों में बदलें। बेहतर मंडियां खोजें, कीमतों के रुझान समझें और AI के साथ शुद्ध लाभ बढ़ाएं।',
+    ctaOptimizer: 'स्मार्ट मंडी खोलें',
+    ctaIntelligence: 'इंटेलिजेंस देखें',
+    ctaMeetAi: 'कृषि AI से मिलें',
+    navHome: 'होम',
+    navIntelligence: 'इंटेलिजेंस',
+    navMarketInsights: 'बाजार डेटा',
+    navOptimizer: 'स्मार्ट मंडी',
+    navWeather: 'मौसम',
+    navAbout: 'हमारे बारे में',
     navTwin: 'डिजिटल ट्विन',
     navMarketplace: 'मार्केटप्लेस',
     navCopilot: 'कृषि AI',
+    explorePlatform: 'प्लेटफ़ॉर्म',
     signIn: 'साइन इन',
-    farmerPortal: 'कमांड सेंटर',
+    farmerPortal: 'किसान पोर्टल',
     adminConsole: 'एडमिन',
     myDashboard: 'डैशबोर्ड',
     sampleAsk: 'मैसूरु से 15 क्विंटल टमाटर आज किस मंडी में बेचने पर सबसे अधिक शुद्ध लाभ मिलेगा?',
   },
   ta: {
-    brandTagline: 'ஒவ்வொரு விவசாயியுடனும் வளரும் நுண்ணறிவு.',
-    heroTitle: 'சந்தை நிச்சயமற்ற தன்மையிலிருந்து தெளிவான முடிவுகளுக்கு.',
+    brandTagline: 'அறிவுடன் பயிரிடுங்கள். சிறப்பாக அறுவடை செய்யுங்கள்.',
+    heroTitle: 'அறிவுடன் பயிரிடுங்கள். சிறப்பாக அறுவடை செய்யுங்கள்.',
     heroSubtitle:
-      'போக்குவரத்து செலவுக்குப் பிறகு நிகர லாபத்தின் அடிப்படையில் மண்டிகளை ஒப்பிடுங்கள், விலை முன்னறிவிப்பு மற்றும் வானிலை அபாயங்களை அறிந்து, தமிழில் கிருஷி AI ஆலோசனை பெறுங்கள்.',
-    ctaOptimizer: 'மண்டி லாபக் கணிப்பி',
-    ctaIntelligence: 'சந்தை நுண்ணறிவு',
-    navIntelligence: 'சந்தை தரவு',
-    navOptimizer: 'மண்டி லாபம்',
+      'விவசாய சந்தை நிச்சயமற்ற தன்மையை தெளிவான முடிவுகளாக மாற்றுங்கள். சிறந்த மண்டிகளைக் கண்டறிந்து, விலை மாற்றங்களைப் புரிந்துகொண்டு AI உதவியுடன் முன்னேறுங்கள்.',
+    ctaOptimizer: 'ஸ்மார்ட் மண்டி',
+    ctaIntelligence: 'நுண்ணறிவு காண்க',
+    ctaMeetAi: 'கிருஷி AI',
+    navHome: 'முகப்பு',
+    navIntelligence: 'நுண்ணறிவு',
+    navMarketInsights: 'சந்தை தரவு',
+    navOptimizer: 'ஸ்மார்ட் மண்டி',
+    navWeather: 'வானிலை',
+    navAbout: 'எங்களைப் பற்றி',
     navTwin: 'டிஜிட்டல் ட்வின்',
     navMarketplace: 'சந்தை',
     navCopilot: 'கிருஷி AI',
+    explorePlatform: 'தளம் காண்க',
     signIn: 'உள்நுழைக',
     farmerPortal: 'விவசாயி மையம்',
     adminConsole: 'நிர்வாகம்',
@@ -109,21 +140,27 @@ const TRANSLATIONS: Record<SupportedLanguage, TranslationBundle> = {
     sampleAsk: 'மைசூருவிலிருந்து 15 குவிண்டால் தக்காளியை இன்று எந்த மண்டியில் விற்றால் அதிக நிகர லாபம்?',
   },
   te: {
-    brandTagline: 'ప్రతి రైతుతో ఎదిగే వ్యవసాయ మేధస్సు.',
-    heroTitle: 'మార్కెట్ అనిశ్చితి నుండి తెలివైన నిర్ణయాల వైపు.',
+    brandTagline: 'తెలివిగా పండించండి. మెరుగైన దిగుబడి పొందండి.',
+    heroTitle: 'తెలివిగా పండించండి. మెరుగైన దిగుబడి పొందండి.',
     heroSubtitle:
-      'రవాణా ఖర్చు తర్వాత నికర ఆదాయం ఆధారంగా మండీలను పోల్చండి, ధరల అంచనాలు మరియు వాతావరణ ప్రమాదాలను తెలుసుకోండి, తెలుగులో కృషి AI సలహా పొందండి.',
-    ctaOptimizer: 'మండీ లాభ గణన',
-    ctaIntelligence: 'మార్కెట్ మేధస్సు',
-    navIntelligence: 'మార్కెట్',
-    navOptimizer: 'మండీ లాభం',
+      'వ్యవసాయ మార్కెట్ అనిశ్చితిని స్పష్టమైన నిర్ణయాలుగా మార్చండి. ఉత్తమ మండీలను కనుగొనండి, ధరల కదలికలను అర్థం చేసుకోండి మరియు AI తో ముందుకు సాగండి.',
+    ctaOptimizer: 'స్మార్ట్ మండీ',
+    ctaIntelligence: 'మేధస్సు చూడండి',
+    ctaMeetAi: 'కృషి AI',
+    navHome: 'హోమ్',
+    navIntelligence: 'మేధస్సు',
+    navMarketInsights: 'మార్కెట్',
+    navOptimizer: 'స్మార్ట్ మండీ',
+    navWeather: 'వాతావరణం',
+    navAbout: 'మా గురించి',
     navTwin: 'డిజిటల్ ట్విన్',
     navMarketplace: 'మార్కెట్‌ప్లేస్',
     navCopilot: 'కృషి AI',
+    explorePlatform: 'ప్లాట్‌ఫారమ్',
     signIn: 'సైన్ ఇన్',
     farmerPortal: 'రైతు కేంద్రం',
     adminConsole: 'అడ్మిన్',
-    myDashboard: 'డ్యాష్‌బోర్డ్',
+    myDashboard: 'డ్యాష్‌బోರ್ಡ್',
     sampleAsk: 'మైసూరు నుండి 15 క్వింటాళ్ల టమోటా ఈరోజు ఏ మండీలో అమ్మితే ఎక్కువ నికర లాభం వస్తుంది?',
   },
 };

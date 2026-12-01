@@ -1,31 +1,83 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Manrope", system-ui, -apple-system, sans-serif;
-  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Space Grotesk", "Noto Sans Kannada", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "Noto Sans Kannada", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  /* KRISHI SENSE AI Core Color System */
+  --color-midnight-forest: #071A13;
+  --color-deep-forest: #0B2118;
+  --color-card-forest: #102B20;
+  --color-electric-emerald: #42D392;
+  --color-soft-emerald: #8CE6B4;
+  --color-harvest-gold: #D7B878;
+  --color-text-primary: #F4F8F5;
+  --color-text-secondary: #B6C8BD;
+
+  /* Legacy preserved aliases for inner dashboards & light marketplace views */
   --color-forest: #123B2A;
   --color-midnight: #071A13;
-  --color-obsidian: #0A0F0D;
+  --color-obsidian: #05110C;
   --color-emerald-deep: #075B42;
-  --color-emerald-signal: #10B981;
-  --color-cyan-accent: #22D3EE;
-  --color-fresh: #38A169;
+  --color-emerald-signal: #42D392;
+  --color-cyan-accent: #8CE6B4;
+  --color-fresh: #42D392;
   --color-sage: #E8F0E8;
   --color-ivory: #FAF9F4;
-  --color-gold: #D5A84B;
+  --color-gold: #D7B878;
   --color-ink: #17251D;
   --color-muted: #66756B;
   --color-line: #E3EAE3;
 }
 
+:root {
+  /* Surface Tokens */
+  --ks-bg-primary: #071A13;
+  --ks-bg-secondary: #0B2118;
+  --ks-bg-card: #102B20;
+  --ks-bg-elevated: #143528;
+
+  /* Accent Tokens */
+  --ks-accent-primary: #42D392;
+  --ks-accent-secondary: #8CE6B4;
+  --ks-accent-harvest: #D7B878;
+
+  /* Text Tokens */
+  --ks-text-primary: #F4F8F5;
+  --ks-text-secondary: #B6C8BD;
+  --ks-text-muted: rgba(182, 200, 189, 0.7);
+
+  /* Hairline Border Tokens */
+  --ks-border-subtle: rgba(140, 230, 180, 0.14);
+  --ks-border-strong: rgba(66, 211, 146, 0.34);
+  --ks-border-white: rgba(255, 255, 255, 0.09);
+
+  /* Radii & Shadows */
+  --ks-radius-sm: 0.625rem;
+  --ks-radius-md: 1rem;
+  --ks-radius-lg: 1.5rem;
+  --ks-radius-xl: 2rem;
+
+  --ks-shadow-card: 0 18px 48px -20px rgba(2, 12, 8, 0.65);
+  --ks-shadow-elevated: 0 28px 70px -24px rgba(1, 10, 6, 0.85);
+  --ks-shadow-emerald-glow: 0 0 0 1px rgba(66, 211, 146, 0.25), 0 16px 40px -16px rgba(66, 211, 146, 0.22);
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #17251D;
-    background-color: #FAF9F4;
+    color: var(--ks-text-primary);
+    background-color: var(--ks-bg-primary);
     scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--ks-bg-primary);
+    color: var(--ks-text-primary);
+    overflow-x: hidden;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -41,7 +93,60 @@
   }
 }
 
+/* Reusable editorial surfaces & hairline utilities */
+.ks-surface-card {
+  background-color: var(--ks-bg-card);
+  border: 1px solid var(--ks-border-subtle);
+  box-shadow: var(--ks-shadow-card);
+}
+
+.ks-surface-deep {
+  background-color: var(--ks-bg-secondary);
+  border: 1px solid var(--ks-border-white);
+}
+
+.ks-hairline {
+  border-color: var(--ks-border-subtle);
+}
+
+@keyframes ksKenBurnsSlow {
+  0% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-0.8%, -0.6%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ksVoiceWave {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ks-ken-burns {
+  animation: ksKenBurnsSlow 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ks-voice-bar {
+  animation: ksVoiceWave 1.4s ease-in-out infinite;
+  transform-origin: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .ks-ken-burns,
+  .ks-voice-bar {
+    animation: none !important;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

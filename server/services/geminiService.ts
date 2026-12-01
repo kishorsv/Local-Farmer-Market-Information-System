@@ -5,6 +5,7 @@ import { db } from '../db.ts';
 import { queryMarketIntelligence } from './marketBrain.ts';
 import { optimizeMandiSelection } from './mandiOptimizer.ts';
 import { getWeatherIntelligence } from './providers.ts';
+import { circuitBreakers, metricsCollector } from './runtimeInfra.ts';
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -326,6 +327,289 @@ export async function runKrishiCopilotChat(params: {
     language: langKey,
     toolsCalled,
     provenance: provenanceTags,
+  };
+}
+
+/**
+ * Streaming KRISHI AI Copilot (SSE-ready):
+ * Executes agricultural tools first (if needed), then streams the grounded answer token-by-token
+ * via generateContentStream while honoring AbortSignal so abandoned client requests terminate cleanly.
+ */
+export async function streamKrishiCopilotChat(
+  params: {
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    language?: string;
+    model?: string;
+    userId?: number | null;
+    district?: string;
+    signal?: AbortSignal;
+  },
+  callbacks: {
+    onStatus?: (status: string) => void;
+    onChunk: (text: string) => void;
+  }
+) {
+  metricsCollector.recordAiRequest();
+  const ai = createGeminiClient();
+  const model = params.model && ALLOWED_CHAT_MODELS.has(params.model) ? params.model : 'gemini-4-hydrogen';
+  const langKey = params.language && LANGUAGE_INSTRUCTIONS[params.language] ? params.language : 'en';
+  const originDistrict = params.district || 'Mysuru';
+
+  const systemInstruction = [
+    'You are KRISHI AI, the agricultural decision-support copilot inside KRISHI SENSE AI.',
+    `Default geographic focus: ${originDistrict}, Karnataka, India.`,
+    LANGUAGE_INSTRUCTIONS[langKey],
+    'GROUNDING & HONESTY RULES:',
+    '1. Always call your market, optimizer, history, or weather tools before quoting prices, mandis, net returns, or weather.',
+    '2. Never invent prices, never guarantee future profits, and clearly label whether figures come from Verified Live Data, Reference Baseline Data, Historical Trends, or AI Estimates.',
+    '3. Remind farmers to account for transport, loading, commission, perishability, and live auction arrival conditions.',
+    '4. Structure answers concisely with clear numbers in INR (₹) and practical next steps.',
+  ].join('\n');
+
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> =
+    params.messages.slice(-12).map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
+
+  const provenanceTags: string[] = [];
+  const toolsCalled: string[] = [];
+
+  try {
+    return await circuitBreakers.gemini.execute(async () => {
+      // Phase 1: Up to 2 tool-planning turns if the model requests live market/weather tools
+      for (let step = 0; step < 2; step++) {
+        if (params.signal?.aborted) {
+          throw new Error('Request cancelled by user.');
+        }
+
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: KRISHI_COPILOT_TOOLS }],
+          },
+        });
+
+        const fnCalls = response.functionCalls;
+        if (!fnCalls || fnCalls.length === 0) {
+          // Model answered directly without tools — stream out cleanly in crisp chunks
+          const fullText =
+            response.text ||
+            'I could not generate a response right now. Please try rephrasing your question.';
+          const words = fullText.split(/(\s+)/);
+          let buf = '';
+          for (let i = 0; i < words.length; i++) {
+            if (params.signal?.aborted) break;
+            buf += words[i];
+            if (buf.length >= 24 || i === words.length - 1) {
+              callbacks.onChunk(buf);
+              buf = '';
+            }
+          }
+          return {
+            reply: fullText,
+            modelUsed: model,
+            language: langKey,
+            toolsCalled,
+            provenance:
+              provenanceTags.length > 0 ? provenanceTags : ['AI Estimate (General Agronomic Guidance)'],
+          };
+        }
+
+        contents.push({
+          role: 'model',
+          parts: fnCalls.map((fc) => ({
+            functionCall: { name: fc.name, args: fc.args || {} },
+          })),
+        });
+
+        const toolResponseParts: Array<Record<string, unknown>> = [];
+        for (const fc of fnCalls) {
+          if (params.signal?.aborted) throw new Error('Request cancelled by user.');
+          const fnName = fc.name || '';
+          toolsCalled.push(fnName);
+          callbacks.onStatus?.(`Querying ${fnName}...`);
+          const executed = await executeKrishiTool(
+            fnName,
+            (fc.args || {}) as Record<string, unknown>,
+            params.userId ?? null
+          );
+          if (!provenanceTags.includes(executed.provenance)) {
+            provenanceTags.push(executed.provenance);
+          }
+          toolResponseParts.push({
+            functionResponse: {
+              name: fnName,
+              response: { output: executed.result },
+            },
+          });
+        }
+        contents.push({ role: 'user', parts: toolResponseParts });
+      }
+
+      // Phase 2: Stream the final grounded response directly from Gemini
+      callbacks.onStatus?.('Generating grounded advisory...');
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: { systemInstruction },
+      });
+
+      let fullReply = '';
+      for await (const chunk of stream) {
+        if (params.signal?.aborted) break;
+        const delta = chunk.text || '';
+        if (delta) {
+          fullReply += delta;
+          callbacks.onChunk(delta);
+        }
+      }
+
+      return {
+        reply: fullReply || 'Summary ready based on latest agricultural records.',
+        modelUsed: model,
+        language: langKey,
+        toolsCalled,
+        provenance:
+          provenanceTags.length > 0 ? provenanceTags : ['AI Estimate (General Agronomic Guidance)'],
+      };
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+      metricsCollector.recordAiQuotaError();
+    }
+    throw err;
+  }
+}
+
+/**
+ * Asynchronous Crop Photo Quality & Disease Triage (executed inside bounded AsyncJobQueue).
+ */
+export async function analyzeCropImageAsync(params: {
+  imageBase64: string;
+  mimeType: string;
+  prompt?: string;
+  language?: string;
+  district?: string;
+}) {
+  metricsCollector.recordAiRequest();
+  const ai = createGeminiClient();
+  const langKey = params.language && LANGUAGE_INSTRUCTIONS[params.language] ? params.language : 'en';
+  const district = params.district || 'Mysuru';
+  const userPrompt =
+    params.prompt?.trim() ||
+    'Inspect this crop or produce image for visual grade quality, maturity, visible pest/fungal signs, and mandi packing advice.';
+
+  try {
+    return await circuitBreakers.gemini.execute(async () => {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `${userPrompt}\n\nDistrict context: ${district}, Karnataka. ${LANGUAGE_INSTRUCTIONS[langKey]}\nProvide a practical 4-point visual assessment (1. Visual Grade & Freshness, 2. Potential Stress/Defect Signs, 3. Packing & Mandi Handling Advice, 4. Honesty Note clarifying visual inspection is guidance and not a lab certification).`,
+              },
+              {
+                inlineData: {
+                  data: params.imageBase64,
+                  mimeType: params.mimeType,
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      return {
+        analysis: response.text || 'Image analyzed. No severe defects detected.',
+        modelUsed: 'gemini-4-hydrogen',
+        language: langKey,
+        analyzedAt: new Date().toISOString(),
+      };
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+      metricsCollector.recordAiQuotaError();
+    }
+    throw err;
+  }
+}
+
+/**
+ * Paginated conversation history query backed by SQLite index idx_conversations_session_created.
+ */
+export function getPaginatedConversations(params: {
+  userId: number | null;
+  sessionKey?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const page = Math.max(1, Math.floor(params.page || 1));
+  const limit = Math.min(50, Math.max(5, Math.floor(params.limit || 20)));
+  const offset = (page - 1) * limit;
+
+  const whereParts: string[] = [];
+  const bind: Array<string | number> = [];
+
+  if (params.sessionKey?.trim()) {
+    whereParts.push('session_key = ?');
+    bind.push(params.sessionKey.trim());
+  } else if (params.userId) {
+    whereParts.push('user_id = ?');
+    bind.push(params.userId);
+  } else {
+    return {
+      items: [],
+      pagination: { page, limit, total: 0, totalPages: 0, hasMore: false },
+    };
+  }
+
+  const whereSql = whereParts.join(' AND ');
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS total FROM conversations WHERE ${whereSql}`)
+    .get(...bind) as { total: number };
+  const total = Number(totalRow?.total || 0);
+
+  const rows = db
+    .prepare(
+      `SELECT id, session_key, language, model_used, role, content, provenance_json, created_at
+       FROM conversations
+       WHERE ${whereSql}
+       ORDER BY id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...bind, limit, offset) as Array<Record<string, unknown>>;
+
+  return {
+    items: rows.reverse().map((r) => ({
+      id: Number(r.id),
+      sessionKey: String(r.session_key),
+      language: String(r.language),
+      modelUsed: String(r.model_used),
+      role: String(r.role) as 'user' | 'assistant',
+      content: String(r.content),
+      provenance: (() => {
+        try {
+          return JSON.parse(String(r.provenance_json || '[]')) as string[];
+        } catch {
+          return [];
+        }
+      })(),
+      createdAt: String(r.created_at),
+    })),
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+      hasMore: offset + rows.length < total,
+    },
   };
 }
 

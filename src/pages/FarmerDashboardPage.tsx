@@ -29,6 +29,7 @@ import FarmerCommandWidgets from '../components/FarmerCommandWidgets';
 import { api, extractApiError } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { compressImageFile } from '../utils/imageCompression';
 import type { AvailabilityStatus, Crop, Enquiry, EnquiryStatus } from '../types';
 
 type FarmerTab = 'overview' | 'crops' | 'add-crop' | 'edit-crop' | 'enquiries' | 'profile' | 'settings';
@@ -219,15 +220,25 @@ export default function FarmerDashboardPage({ initialTab = 'overview' }: { initi
   };
 
   const uploadCropImageFile = async (file: File) => {
-    const formData = new FormData();
-    formData.append('image', file);
     setUploadingImg(true);
     try {
+      const compressed = await compressImageFile(file, { maxDimension: 1280, quality: 0.8 });
+      const formData = new FormData();
+      formData.append('image', compressed.file);
       const res = await api.post<{ image_path: string }>('/upload', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       setImagePath(res.data.image_path);
-      showToast('Crop photo uploaded successfully.', 'success');
+      const savedPct =
+        compressed.originalBytes > compressed.compressedBytes
+          ? Math.round((1 - compressed.compressedBytes / compressed.originalBytes) * 100)
+          : 0;
+      showToast(
+        savedPct > 5
+          ? `Crop photo optimized (-${savedPct}% size) and uploaded.`
+          : 'Crop photo uploaded successfully.',
+        'success'
+      );
     } catch (err) {
       showToast(extractApiError(err, 'Image upload failed.'), 'error');
     } finally {

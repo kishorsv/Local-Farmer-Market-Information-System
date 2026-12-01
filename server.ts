@@ -6,7 +6,13 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import multer from 'multer';
 import dotenv from 'dotenv';
-import { db, initializeDatabase } from './server/db.ts';
+import {
+  db,
+  initializeDatabase,
+  getDbHealthStats,
+  checkpointDatabase,
+  createSafeDatabaseBackup,
+} from './server/db.ts';
 import {
   hashPassword,
   verifyPassword,
@@ -32,12 +38,14 @@ import {
   getProviderStatuses,
 } from './server/services/providers.ts';
 import {
-  createRateLimiter,
   recordAuditLog,
   evaluateAlertsForUser,
 } from './server/services/alertEngine.ts';
 import {
   runKrishiCopilotChat,
+  streamKrishiCopilotChat,
+  analyzeCropImageAsync,
+  getPaginatedConversations,
   runSearchGroundedQuery,
   runMapsGroundedQuery,
   transcribeFarmerAudio,
@@ -46,6 +54,14 @@ import {
   generateAgriMusic,
   attachLiveVoiceWebSocket,
 } from './server/services/geminiService.ts';
+import {
+  publicApiCache,
+  aiJobQueue,
+  metricsCollector,
+  createCompressionMiddleware,
+  createTieredRateLimiter,
+  logStructured,
+} from './server/services/runtimeInfra.ts';
 
 dotenv.config();
 initializeDatabase();
@@ -125,10 +141,22 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+app.use(metricsCollector.middleware);
+app.use(createCompressionMiddleware(1024));
 app.use(express.json({ limit: '16mb' }));
 
-const aiRateLimiter = createRateLimiter(30, 60_000);
-const authRateLimiter = createRateLimiter(25, 60_000);
+const aiRateLimiter = createTieredRateLimiter({
+  windowMs: 60_000,
+  maxRequests: Number(process.env.AI_RATE_LIMIT_PER_MIN) || 30,
+  keyPrefix: 'ai',
+  message: 'AI rate limit reached for this minute. Please wait briefly before sending another AI request.',
+});
+const authRateLimiter = createTieredRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 35,
+  keyPrefix: 'auth',
+  message: 'Too many authentication attempts. Please wait one minute before retrying.',
+});
 
 function getOptionalUser(req: Request): { sub: number; role: string; email: string } | null {
   const authHeader = req.headers.authorization;
@@ -163,13 +191,25 @@ app.use(
   '/uploads',
   (_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
     next();
   },
-  express.static(UPLOADS_DIR)
+  express.static(UPLOADS_DIR, { maxAge: '1d' })
 );
 
-// Public platform stats
+// Public platform stats (cached 45s — strictly non-sensitive aggregate counts)
 app.get('/api/stats', (_req: Request, res: Response) => {
+  const cacheKey = 'stats:public';
+  const hit = publicApiCache.get(cacheKey);
+  if (hit) {
+    res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.json(hit.value);
+    return;
+  }
+
+  const qStart = process.hrtime.bigint();
   const farmers = db
     .prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'farmer' AND is_active = 1")
     .get() as { count: number };
@@ -191,14 +231,21 @@ app.get('/api/stats', (_req: Request, res: Response) => {
        ORDER BY count DESC`
     )
     .all();
+  metricsCollector.recordDbQuery('GET /api/stats', Number(process.hrtime.bigint() - qStart) / 1_000_000);
 
-  res.json({
+  const payload = {
     totalFarmers: farmers.count,
     activeCrops: activeCrops.count,
     districtsServed: districts.count,
     totalEnquiries: enquiries.count,
     categories,
-  });
+  };
+
+  publicApiCache.set(cacheKey, payload, 45_000, 30_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+  res.json(payload);
 });
 
 // Admin bootstrap status & one-time setup
@@ -530,7 +577,7 @@ app.post(
   }
 );
 
-// Crops Marketplace & Management
+// Crops Marketplace & Management (Public catalog cached 30s — invalidated on any crop write)
 app.get('/api/crops', (req: Request, res: Response) => {
   const search = String(req.query.search || '').trim();
   const category = String(req.query.category || '').trim();
@@ -544,6 +591,17 @@ app.get('/api/crops', (req: Request, res: Response) => {
   const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
   const offset = (page - 1) * limit;
 
+  const cacheKey = `crops:list:${search.toLowerCase()}|${category}|${district}|${state}|${availability}|${minPrice ?? ''}|${maxPrice ?? ''}|${sort}|${page}|${limit}`;
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    res.setHeader('X-Cache', cached.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(cached.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=20, stale-while-revalidate=40');
+    res.json(cached.value);
+    return;
+  }
+
+  const qStart = process.hrtime.bigint();
   const conditions: string[] = ["c.availability_status != 'draft'", 'u.is_active = 1'];
   const params: Array<string | number> = [];
 
@@ -620,8 +678,9 @@ app.get('/api/crops', (req: Request, res: Response) => {
       .all()
       .map((r) => (r as { state: string }).state),
   };
+  metricsCollector.recordDbQuery('GET /api/crops', Number(process.hrtime.bigint() - qStart) / 1_000_000);
 
-  res.json({
+  const payload = {
     crops: items,
     pagination: {
       total: countRow.total,
@@ -630,7 +689,13 @@ app.get('/api/crops', (req: Request, res: Response) => {
       totalPages: Math.max(1, Math.ceil(countRow.total / limit)),
     },
     filters: filterMeta,
-  });
+  };
+
+  publicApiCache.set(cacheKey, payload, 30_000, 30_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=20, stale-while-revalidate=40');
+  res.json(payload);
 });
 
 app.get('/api/crops/:id', (req: Request, res: Response) => {
@@ -746,6 +811,8 @@ app.post('/api/crops', requireAuth, requireRole('farmer', 'admin'), (req: Authed
     );
 
   const created = db.prepare('SELECT * FROM crops WHERE id = ?').get(Number(result.lastInsertRowid));
+  publicApiCache.invalidatePrefix('crops:');
+  publicApiCache.invalidatePrefix('stats:');
   res.status(201).json({ message: 'Crop listing saved successfully.', crop: created });
 });
 
@@ -841,6 +908,8 @@ app.put('/api/crops/:id', requireAuth, requireRole('farmer', 'admin'), (req: Aut
   );
 
   const updated = db.prepare('SELECT * FROM crops WHERE id = ?').get(id);
+  publicApiCache.invalidatePrefix('crops:');
+  publicApiCache.invalidatePrefix('stats:');
   res.json({ message: 'Crop listing updated successfully.', crop: updated });
 });
 
@@ -860,6 +929,8 @@ app.delete('/api/crops/:id', requireAuth, requireRole('farmer', 'admin'), (req: 
   }
 
   db.prepare('DELETE FROM crops WHERE id = ?').run(id);
+  publicApiCache.invalidatePrefix('crops:');
+  publicApiCache.invalidatePrefix('stats:');
   res.json({ message: 'Crop listing deleted.' });
 });
 
@@ -1300,6 +1371,8 @@ app.patch(
 
     const nextActive = user.is_active === 1 ? 0 : 1;
     db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(nextActive, id);
+    publicApiCache.invalidatePrefix('crops:');
+    publicApiCache.invalidatePrefix('stats:');
     res.json({ message: 'User status updated.', is_active: nextActive });
   }
 );
@@ -1328,6 +1401,8 @@ app.delete(
       return;
     }
     db.prepare('DELETE FROM crops WHERE id = ?').run(id);
+    publicApiCache.invalidatePrefix('crops:');
+    publicApiCache.invalidatePrefix('stats:');
     res.json({ message: 'Crop listing removed by administrator.' });
   }
 );
@@ -1383,20 +1458,35 @@ app.post('/api/contact', (req: Request, res: Response) => {
 // =========================================================================
 
 app.get('/api/health', (_req: Request, res: Response) => {
+  const mem = process.memoryUsage();
   res.json({
-    status: 'ok',
+    status: metricsCollector.isDraining() ? 'draining' : 'ok',
     service: 'KRISHI SENSE AI',
     startedAt: SERVER_STARTED_AT,
+    uptimeSeconds: Math.round(process.uptime()),
+    activeRequests: metricsCollector.getActiveRequests(),
+    memoryRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
     timestamp: new Date().toISOString(),
   });
 });
 
 app.get('/api/ready', (_req: Request, res: Response) => {
+  if (metricsCollector.isDraining()) {
+    res.status(503).json({
+      ready: false,
+      reason: 'Server is draining connections for graceful shutdown',
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
   try {
+    const dbStats = getDbHealthStats();
     const dbCheck = db.prepare('SELECT COUNT(*) AS count FROM mandis').get() as { count: number };
     res.json({
-      ready: true,
-      database: 'connected',
+      ready: dbStats.connected,
+      database: dbStats.connected ? 'connected' : 'error',
+      dbPingMs: dbStats.pingMs,
+      journalMode: dbStats.journalMode,
       mandisLoaded: dbCheck.count,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       agmarknetLiveConfigured: Boolean(process.env.DATA_GOV_API_KEY?.trim()),
@@ -1409,6 +1499,58 @@ app.get('/api/ready', (_req: Request, res: Response) => {
     });
   }
 });
+
+// Real-Time Infrastructure, Performance & Resilience Monitoring (Admin Only)
+app.get(
+  '/api/admin/monitoring',
+  requireAuth,
+  requireRole('admin'),
+  (_req: AuthedRequest, res: Response) => {
+    const runtime = metricsCollector.getSnapshot();
+    const database = getDbHealthStats();
+    res.json({
+      service: 'KRISHI SENSE AI',
+      environment: IS_PROD ? 'production' : 'development',
+      runtime,
+      database,
+      readiness: {
+        healthy: !runtime.draining && database.connected,
+        geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        agmarknetLiveConfigured: Boolean(process.env.DATA_GOV_API_KEY?.trim()),
+        mapsKeyConfigured: Boolean(
+          process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() || process.env.GOOGLE_MAPS_SERVER_API_KEY?.trim()
+        ),
+      },
+      generatedAt: new Date().toISOString(),
+    });
+  }
+);
+
+app.post(
+  '/api/admin/backup',
+  requireAuth,
+  requireRole('admin'),
+  (req: AuthedRequest, res: Response) => {
+    try {
+      const backup = createSafeDatabaseBackup();
+      recordAuditLog(
+        req.user!.sub,
+        'database_backup',
+        'sqlite',
+        `Created backup ${backup.backupFile} (${backup.sizeMb} MB)`,
+        req.ip || ''
+      );
+      res.status(201).json({
+        message: 'Safe SQLite backup created successfully.',
+        ...backup,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Backup failed.',
+      });
+    }
+  }
+);
 
 // Sync Firebase Google Sign-In user seamlessly into local SQLite session
 app.post('/api/auth/firebase-sync', authRateLimiter, (req: Request, res: Response) => {
@@ -1503,6 +1645,7 @@ app.post(
   async (req: AuthedRequest, res: Response) => {
     const marketResult = await syncAgmarknetMarketFeed();
     const weatherResult = await getWeatherIntelligence('Mysuru', 'Tomato');
+    publicApiCache.invalidatePrefix('intel:');
     recordAuditLog(
       req.user!.sub,
       'trigger_data_sync',
@@ -1522,7 +1665,7 @@ app.post(
   }
 );
 
-// Pillar A: Krishi Market Brain
+// Pillar A: Krishi Market Brain (Public market telemetry cached 60s + 60s stale grace)
 app.get('/api/intelligence/markets', (req: Request, res: Response) => {
   const commodity = String(req.query.commodity || 'Tomato').trim();
   const state = String(req.query.state || 'All').trim();
@@ -1533,6 +1676,17 @@ app.get('/api/intelligence/markets', (req: Request, res: Response) => {
   const minPrice = req.query.min_price ? Number(req.query.min_price) : null;
   const maxPrice = req.query.max_price ? Number(req.query.max_price) : null;
 
+  const cacheKey = `intel:markets:${commodity.toLowerCase()}|${state}|${district}|${mandi}|${days}|${unit}|${minPrice ?? ''}|${maxPrice ?? ''}`;
+  const hit = publicApiCache.get(cacheKey);
+  if (hit) {
+    res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=45, stale-while-revalidate=90');
+    res.json(hit.value);
+    return;
+  }
+
+  const qStart = process.hrtime.bigint();
   const data = queryMarketIntelligence({
     commodity,
     state,
@@ -1543,11 +1697,27 @@ app.get('/api/intelligence/markets', (req: Request, res: Response) => {
     minPrice: minPrice !== null && !Number.isNaN(minPrice) ? minPrice : null,
     maxPrice: maxPrice !== null && !Number.isNaN(maxPrice) ? maxPrice : null,
   });
+  metricsCollector.recordDbQuery('GET /api/intelligence/markets', Number(process.hrtime.bigint() - qStart) / 1_000_000);
 
+  publicApiCache.set(cacheKey, data, 60_000, 60_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=45, stale-while-revalidate=90');
   res.json(data);
 });
 
 app.get('/api/intelligence/mandis', (_req: Request, res: Response) => {
+  const cacheKey = 'intel:mandis:all';
+  const hit = publicApiCache.get(cacheKey);
+  if (hit) {
+    res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
+    res.json(hit.value);
+    return;
+  }
+
+  const qStart = process.hrtime.bigint();
   const mandis = db
     .prepare(
       `SELECT m.*,
@@ -1557,23 +1727,48 @@ app.get('/api/intelligence/mandis', (_req: Request, res: Response) => {
        ORDER BY CASE WHEN m.district = 'Mysuru' THEN 0 ELSE 1 END, m.district ASC, m.name ASC`
     )
     .all();
-  res.json({ mandis });
+  metricsCollector.recordDbQuery('GET /api/intelligence/mandis', Number(process.hrtime.bigint() - qStart) / 1_000_000);
+
+  const payload = { mandis };
+  publicApiCache.set(cacheKey, payload, 180_000, 120_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=300');
+  res.json(payload);
 });
 
-// Pillar B: Predictive AI Engine
+// Pillar B: Predictive AI Engine (Public forecast cached 120s)
 app.get('/api/intelligence/forecast', (req: Request, res: Response) => {
   const commodity = String(req.query.commodity || 'Tomato').trim();
   const mandi = String(req.query.mandi || 'Mysuru Bandipalya APMC').trim();
   const horizon = Number(req.query.horizon) || 7;
+
+  const cacheKey = `intel:forecast:${commodity.toLowerCase()}|${mandi.toLowerCase()}|${horizon}`;
+  const hit = publicApiCache.get(cacheKey);
+  if (hit) {
+    res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+    res.json(hit.value);
+    return;
+  }
+
+  const qStart = process.hrtime.bigint();
   const result = generateAndPersistForecast(commodity, mandi, horizon);
+  metricsCollector.recordDbQuery('GET /api/intelligence/forecast', Number(process.hrtime.bigint() - qStart) / 1_000_000);
+
+  publicApiCache.set(cacheKey, result, 120_000, 120_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
   res.json(result);
 });
 
-// Pillar C: Smart Mandi Optimizer & 3-Scenario Profit Calculator
+// Pillar C: Smart Mandi Optimizer & 3-Scenario Profit Calculator (Cached computation; avoids DB write lock on anonymous spikes)
 app.post('/api/intelligence/optimize-mandi', (req: Request, res: Response) => {
   try {
     const body = req.body as Record<string, unknown>;
-    const result = optimizeMandiSelection({
+    const normalizedInput = {
       commodity: String(body.commodity || 'Tomato'),
       originDistrict: String(body.originDistrict || 'Mysuru'),
       originLat: body.originLat !== undefined ? Number(body.originLat) : undefined,
@@ -1600,17 +1795,31 @@ app.post('/api/intelligence/optimize-mandi', (req: Request, res: Response) => {
           ? Number(body.commissionOverridePct)
           : null,
       otherCostTotal: body.otherCostTotal !== undefined ? Number(body.otherCostTotal) : 150,
-    });
+    };
 
+    const cacheKey = `intel:opt:${JSON.stringify(normalizedInput)}`;
+    const hit = publicApiCache.get(cacheKey);
+    if (hit) {
+      res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+      res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+      res.json(hit.value);
+      return;
+    }
+
+    const qStart = process.hrtime.bigint();
+    const result = optimizeMandiSelection(normalizedInput);
+    metricsCollector.recordDbQuery('POST /api/intelligence/optimize-mandi', Number(process.hrtime.bigint() - qStart) / 1_000_000);
+
+    // Only persist recommendations for authenticated users to prevent anonymous write amplification under load spikes
     const user = getOptionalUser(req);
-    if (result.bestOption) {
+    if (user && result.bestOption) {
       db.prepare(
         `INSERT INTO recommendations (
           user_id, commodity_name, origin_district, recommended_mandi,
           estimated_net_return, confidence_note, reasoning
         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
       ).run(
-        user?.sub ?? null,
+        user.sub,
         result.commodity,
         result.originDistrict,
         result.bestOption.mandiName,
@@ -1620,6 +1829,9 @@ app.post('/api/intelligence/optimize-mandi', (req: Request, res: Response) => {
       );
     }
 
+    publicApiCache.set(cacheKey, result, 60_000, 60_000);
+    res.setHeader('X-Cache', 'MISS');
+    res.setHeader('X-Data-Age-Seconds', '0');
     res.json(result);
   } catch (err) {
     res.status(400).json({
@@ -1654,14 +1866,28 @@ app.post('/api/intelligence/profit-scenarios', (req: Request, res: Response) => 
   }
 });
 
-// Pillar D: Climate & Agricultural Risk Intelligence
+// Pillar D: Climate & Agricultural Risk Intelligence (Public weather cached 180s in memory + 30m SQLite)
 app.get('/api/intelligence/weather', async (req: Request, res: Response) => {
   const district = String(req.query.district || 'Mysuru').trim();
   const commodity = String(req.query.commodity || 'Tomato').trim();
   const lat = req.query.lat ? Number(req.query.lat) : undefined;
   const lng = req.query.lng ? Number(req.query.lng) : undefined;
 
+  const cacheKey = `intel:weather:${district.toLowerCase()}|${commodity.toLowerCase()}|${lat ?? ''}|${lng ?? ''}`;
+  const hit = publicApiCache.get(cacheKey);
+  if (hit) {
+    res.setHeader('X-Cache', hit.isStale ? 'STALE' : 'HIT');
+    res.setHeader('X-Data-Age-Seconds', String(hit.ageSeconds));
+    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=180');
+    res.json(hit.value);
+    return;
+  }
+
   const weather = await getWeatherIntelligence(district, commodity, lat, lng);
+  publicApiCache.set(cacheKey, weather, 180_000, 120_000);
+  res.setHeader('X-Cache', 'MISS');
+  res.setHeader('X-Data-Age-Seconds', '0');
+  res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=180');
   res.json(weather);
 });
 
@@ -1955,6 +2181,200 @@ app.post('/api/ai/video', aiRateLimiter, async (req: Request, res: Response) => 
   }
 });
 
+// Streaming SSE KRISHI AI Copilot with AbortController cancellation
+app.post('/api/ai/chat/stream', aiRateLimiter, async (req: Request, res: Response) => {
+  const { messages, language, model, district, sessionKey } = req.body as {
+    messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+    language?: string;
+    model?: string;
+    district?: string;
+    sessionKey?: string;
+  };
+
+  if (!Array.isArray(messages) || messages.length === 0) {
+    res.status(400).json({ error: 'At least one message is required.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const abortController = new AbortController();
+  const sendEvent = (payload: Record<string, unknown>) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  req.on('close', () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
+  metricsCollector.incrementStreaming(1);
+  const user = getOptionalUser(req);
+
+  try {
+    const result = await streamKrishiCopilotChat(
+      {
+        messages,
+        language,
+        model,
+        district,
+        userId: user?.sub ?? null,
+        signal: abortController.signal,
+      },
+      {
+        onStatus: (status) => sendEvent({ type: 'status', status }),
+        onChunk: (text) => sendEvent({ type: 'chunk', text }),
+      }
+    );
+
+    if (!abortController.signal.aborted) {
+      const lastUserMsg = messages[messages.length - 1]?.content || '';
+      const key = (sessionKey || `sess_${Date.now()}`).slice(0, 64);
+      db.prepare(
+        `INSERT INTO conversations (user_id, session_key, language, model_used, role, content, provenance_json)
+         VALUES (?, ?, ?, ?, 'user', ?, '[]')`
+      ).run(user?.sub ?? null, key, result.language, result.modelUsed, lastUserMsg.slice(0, 4000));
+      db.prepare(
+        `INSERT INTO conversations (user_id, session_key, language, model_used, role, content, provenance_json)
+         VALUES (?, ?, ?, ?, 'assistant', ?, ?)`
+      ).run(
+        user?.sub ?? null,
+        key,
+        result.language,
+        result.modelUsed,
+        result.reply.slice(0, 8000),
+        JSON.stringify(result.provenance)
+      );
+
+      sendEvent({
+        type: 'done',
+        modelUsed: result.modelUsed,
+        language: result.language,
+        toolsCalled: result.toolsCalled,
+        provenance: result.provenance,
+      });
+    }
+  } catch (err) {
+    if (!abortController.signal.aborted) {
+      const mapped = mapGeminiError(err);
+      sendEvent({
+        type: 'error',
+        error: mapped.message,
+        status: mapped.status,
+        requiresPaidKey: mapped.requiresPaidKey,
+      });
+    }
+  } finally {
+    metricsCollector.incrementStreaming(-1);
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+});
+
+// Paginated KRISHI AI Conversation History
+app.get('/api/ai/conversations', (req: Request, res: Response) => {
+  const user = getOptionalUser(req);
+  const sessionKey = typeof req.query.sessionKey === 'string' ? req.query.sessionKey : undefined;
+  const page = Number(req.query.page) || 1;
+  const limit = Number(req.query.limit) || 20;
+
+  const data = getPaginatedConversations({
+    userId: user?.sub ?? null,
+    sessionKey,
+    page,
+    limit,
+  });
+  res.json(data);
+});
+
+// Async Background AI Job Queue (Non-blocking Image Analysis & Visual Generation)
+app.post('/api/ai/jobs', aiRateLimiter, (req: Request, res: Response) => {
+  const user = getOptionalUser(req);
+  const body = req.body as {
+    type?: 'crop_image_analysis' | 'agri_image_generation';
+    imageBase64?: string;
+    mimeType?: string;
+    prompt?: string;
+    aspectRatio?: string;
+    language?: string;
+    district?: string;
+    referenceImageBase64?: string;
+    referenceMimeType?: string;
+  };
+
+  if (body.type === 'crop_image_analysis') {
+    if (!body.imageBase64?.trim() || body.imageBase64.length > 6_000_000) {
+      res.status(400).json({ error: 'A compressed crop image (under 4 MB) is required.' });
+      return;
+    }
+    try {
+      const job = aiJobQueue.enqueue('crop_image_analysis', user?.sub ?? null, () =>
+        analyzeCropImageAsync({
+          imageBase64: body.imageBase64!,
+          mimeType: body.mimeType || 'image/webp',
+          prompt: body.prompt,
+          language: body.language,
+          district: body.district,
+        })
+      );
+      res.status(202).json({ job });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Background queue full.',
+      });
+    }
+    return;
+  }
+
+  if (body.type === 'agri_image_generation') {
+    if (!body.prompt?.trim()) {
+      res.status(400).json({ error: 'Prompt is required for background image generation.' });
+      return;
+    }
+    try {
+      const job = aiJobQueue.enqueue('agri_image_generation', user?.sub ?? null, () =>
+        generateOrEditAgriImage({
+          prompt: body.prompt!.trim(),
+          aspectRatio: body.aspectRatio,
+          referenceImageBase64: body.referenceImageBase64,
+          referenceMimeType: body.referenceMimeType,
+        })
+      );
+      res.status(202).json({ job });
+    } catch (err) {
+      res.status(503).json({
+        error: err instanceof Error ? err.message : 'Background queue full.',
+      });
+    }
+    return;
+  }
+
+  res.status(400).json({ error: 'Unsupported async job type.' });
+});
+
+app.get('/api/ai/jobs/:id', (req: Request, res: Response) => {
+  const jobId = String(req.params.id || '').trim();
+  const job = aiJobQueue.getJob(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Background job not found or expired.' });
+    return;
+  }
+  const user = getOptionalUser(req);
+  if (job.userId !== null && user?.sub !== job.userId && user?.role !== 'admin') {
+    res.status(403).json({ error: 'Access denied for this background job.' });
+    return;
+  }
+  res.json({ job });
+});
+
 app.post('/api/ai/music', aiRateLimiter, async (req: Request, res: Response) => {
   try {
     const { prompt, mode } = req.body as { prompt?: string; mode?: 'clip' | 'pro' };
@@ -1973,9 +2393,11 @@ app.post('/api/ai/music', aiRateLimiter, async (req: Request, res: Response) => 
   }
 });
 
-// Vite / Static Frontend Hosting + Live Voice WebSocket Server
+// Vite / Static Frontend Hosting + Live Voice WebSocket Server + Graceful Shutdown
 async function startServer() {
   const httpServer = http.createServer(app);
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
   attachLiveVoiceWebSocket(httpServer);
 
   if (!IS_PROD) {
@@ -1987,15 +2409,70 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    // Long-lived immutable caching for content-hashed Vite bundles
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      '/src/assets',
+      express.static(path.join(distDir, 'src/assets'), {
+        maxAge: '7d',
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`KRISHI SENSE AI listening on http://0.0.0.0:${PORT}`);
+    logStructured('info', 'server_started', {
+      service: 'KRISHI SENSE AI',
+      port: PORT,
+      mode: IS_PROD ? 'production' : 'development',
+    });
   });
+
+  // Graceful shutdown: stop accepting new connections, drain active requests, WAL checkpoint SQLite
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    metricsCollector.setDraining(true);
+    logStructured('warn', 'graceful_shutdown_started', {
+      signal,
+      activeRequests: metricsCollector.getActiveRequests(),
+    });
+
+    const forceTimer = setTimeout(() => {
+      checkpointDatabase();
+      logStructured('warn', 'graceful_shutdown_forced', { signal });
+      process.exit(0);
+    }, 8000);
+    forceTimer.unref();
+
+    httpServer.close(() => {
+      checkpointDatabase();
+      logStructured('info', 'graceful_shutdown_complete', { signal });
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer();

@@ -1,5 +1,10 @@
 import { db } from '../db.ts';
 import { KARNATAKA_DISTRICTS } from './mandiOptimizer.ts';
+import {
+  circuitBreakers,
+  withRetryAndJitter,
+  metricsCollector,
+} from './runtimeInfra.ts';
 
 export interface ProviderHealth {
   providerKey: string;
@@ -51,6 +56,8 @@ export interface WeatherIntelligenceResponse {
     source: string;
     isVerifiedLive: boolean;
     retrievedAt: string;
+    stale?: boolean;
+    cacheAgeSeconds?: number;
     distinctionNotice: string;
   };
 }
@@ -227,6 +234,11 @@ export async function getWeatherIntelligence(
         source: String(cached.source),
         isVerifiedLive: Number(cached.is_verified_live) === 1,
         retrievedAt: String(cached.retrieved_at),
+        stale: false,
+        cacheAgeSeconds: Math.max(
+          0,
+          Math.round((Date.now() - new Date(`${String(cached.retrieved_at)}Z`).getTime()) / 1000)
+        ),
         distinctionNotice:
           'Current metrics are live meteorological observations; 7-day projections are numerical weather forecasts; crop advisories are AI agronomic interpretations.',
       },
@@ -236,29 +248,33 @@ export async function getWeatherIntelligence(
   const startedAt = Date.now();
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max&timezone=Asia%2FKolkata&forecast_days=7`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) {
-      throw new Error(`Open-Meteo returned HTTP ${response.status}`);
-    }
-    const payload = (await response.json()) as {
-      current?: {
-        time: string;
-        temperature_2m: number;
-        relative_humidity_2m: number;
-        precipitation: number;
-        weather_code: number;
-        wind_speed_10m: number;
-      };
-      daily?: {
-        time: string[];
-        weather_code: number[];
-        temperature_2m_max: number[];
-        temperature_2m_min: number[];
-        precipitation_sum: number[];
-        precipitation_probability_max: number[];
-        wind_speed_10m_max: number[];
-      };
-    };
+    const payload = await circuitBreakers.openMeteo.execute(() =>
+      withRetryAndJitter(async () => {
+        const response = await fetch(url, { signal: AbortSignal.timeout(7000) });
+        if (!response.ok) {
+          throw new Error(`Open-Meteo returned HTTP ${response.status}`);
+        }
+        return (await response.json()) as {
+          current?: {
+            time: string;
+            temperature_2m: number;
+            relative_humidity_2m: number;
+            precipitation: number;
+            weather_code: number;
+            wind_speed_10m: number;
+          };
+          daily?: {
+            time: string[];
+            weather_code: number[];
+            temperature_2m_max: number[];
+            temperature_2m_min: number[];
+            precipitation_sum: number[];
+            precipitation_probability_max: number[];
+            wind_speed_10m_max: number[];
+          };
+        };
+      })
+    );
 
     const curr = payload.current;
     const dailyRaw = payload.daily;
@@ -342,6 +358,7 @@ export async function getWeatherIntelligence(
       },
     };
   } catch (err) {
+    metricsCollector.recordExternalFailure();
     const errMsg = err instanceof Error ? err.message : 'Weather fetch failed';
     db.prepare(
       `UPDATE data_sources
@@ -388,8 +405,9 @@ export async function getWeatherIntelligence(
           source: `${String(latestStored.source)} (Cached Fallback)`,
           isVerifiedLive: false,
           retrievedAt: String(latestStored.retrieved_at),
+          stale: true,
           distinctionNotice:
-            'Serving most recent cached meteorological observation because live upstream API was unreachable.',
+            'Serving most recent cached meteorological observation (stale fallback) because live upstream API was unreachable.',
         },
       };
     }
@@ -470,21 +488,25 @@ export async function syncAgmarknetMarketFeed(): Promise<{
     const url = `https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070?api-key=${encodeURIComponent(
       apiKey
     )}&format=json&limit=100&filters%5Bstate%5D=Karnataka`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok) throw new Error(`data.gov.in returned HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      records?: Array<{
-        state?: string;
-        district?: string;
-        market?: string;
-        commodity?: string;
-        grade?: string;
-        arrival_date?: string;
-        min_price?: string;
-        max_price?: string;
-        modal_price?: string;
-      }>;
-    };
+    const data = await circuitBreakers.agmarknet.execute(() =>
+      withRetryAndJitter(async () => {
+        const res = await fetch(url, { signal: AbortSignal.timeout(9000) });
+        if (!res.ok) throw new Error(`data.gov.in returned HTTP ${res.status}`);
+        return (await res.json()) as {
+          records?: Array<{
+            state?: string;
+            district?: string;
+            market?: string;
+            commodity?: string;
+            grade?: string;
+            arrival_date?: string;
+            min_price?: string;
+            max_price?: string;
+            modal_price?: string;
+          }>;
+        };
+      })
+    );
 
     const records = data.records || [];
     let processed = 0;
@@ -551,6 +573,7 @@ export async function syncAgmarknetMarketFeed(): Promise<{
 
     return { mode: 'verified_live', recordsProcessed: processed, message: msg };
   } catch (err) {
+    metricsCollector.recordExternalFailure();
     const errMsg = err instanceof Error ? err.message : 'AGMARKNET sync error';
     db.prepare(
       `UPDATE data_sources

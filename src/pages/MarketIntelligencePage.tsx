@@ -202,15 +202,26 @@ export default function MarketIntelligencePage() {
   const [forecastData, setForecastData] = useState<ForecastResponse | null>(null);
   const [weatherData, setWeatherData] = useState<WeatherResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    const nextTab =
+      tabParam === 'forecast' ? 'forecast' : tabParam === 'weather' ? 'weather' : 'market';
+    setActiveTab(nextTab);
+  }, [searchParams]);
 
   const switchTab = (tab: 'market' | 'forecast' | 'weather') => {
     setActiveTab(tab);
+    setFetchError(null);
     setSearchParams(tab === 'market' ? {} : { tab });
   };
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setFetchError(null);
     api
       .get<MarketResponse>('/intelligence/markets', {
         params: { commodity, district, mandi, days, unit },
@@ -218,43 +229,60 @@ export default function MarketIntelligencePage() {
       .then((res) => {
         if (active) setMarketData(res.data);
       })
+      .catch(() => {
+        if (active) {
+          setFetchError('Market intelligence service is temporarily unreachable. Please retry.');
+        }
+      })
       .finally(() => {
         if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [commodity, district, mandi, days, unit]);
+  }, [commodity, district, mandi, days, unit, retryTick]);
 
   useEffect(() => {
     if (activeTab !== 'forecast') return;
     let active = true;
+    setFetchError(null);
     api
       .get<ForecastResponse>('/intelligence/forecast', {
         params: { commodity, mandi: forecastMandi, horizon },
       })
       .then((res) => {
         if (active) setForecastData(res.data);
+      })
+      .catch(() => {
+        if (active) {
+          setFetchError('Forecast engine is temporarily unreachable. Please retry.');
+        }
       });
     return () => {
       active = false;
     };
-  }, [activeTab, commodity, forecastMandi, horizon]);
+  }, [activeTab, commodity, forecastMandi, horizon, retryTick]);
 
   useEffect(() => {
     if (activeTab !== 'weather') return;
     let active = true;
+    setFetchError(null);
     api
       .get<WeatherResponse>('/intelligence/weather', {
         params: { district: weatherDistrict, commodity },
       })
       .then((res) => {
         if (active) setWeatherData(res.data);
+      })
+      .catch(() => {
+        if (active) {
+          setFetchError('Weather intelligence feed is temporarily unreachable. Please retry.');
+        }
       });
     return () => {
       active = false;
     };
-  }, [activeTab, weatherDistrict, commodity]);
+  }, [activeTab, weatherDistrict, commodity, retryTick]);
 
   const combinedForecastSeries = forecastData
     ? [
@@ -281,9 +309,9 @@ export default function MarketIntelligencePage() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Header & Pillar Tabs */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-emerald-500/20">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[#8CE6B4]/16">
           <div>
-            <p className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+            <p className="text-xs font-mono uppercase tracking-wider text-[#8CE6B4]">
               KRISHI MARKET BRAIN · MYSURU & KARNATAKA APMC NETWORK
             </p>
             <h1 className="font-display text-3xl font-bold text-white tracking-tight mt-1">
@@ -306,8 +334,8 @@ export default function MarketIntelligencePage() {
                   onClick={() => switchTab(tab.id)}
                   className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
                     isActive
-                      ? 'bg-emerald-500 text-[#071A13]'
-                      : 'bg-[#0B241B] text-emerald-100/80 border border-emerald-500/25 hover:border-emerald-400'
+                      ? 'bg-[#42D392] text-[#071A13]'
+                      : 'bg-[#102B20] text-emerald-100/80 border border-emerald-500/25 hover:border-emerald-400'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
@@ -318,11 +346,27 @@ export default function MarketIntelligencePage() {
           </div>
         </div>
 
+        {fetchError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-[#102B20] border border-[#D7B878]/40 px-4 py-3 flex items-center justify-between gap-4 text-xs text-[#F4F8F5]"
+          >
+            <span>{fetchError}</span>
+            <button
+              type="button"
+              onClick={() => setRetryTick((prev) => prev + 1)}
+              className="px-3 py-1.5 rounded-lg bg-[#42D392] text-[#071A13] font-semibold hover:bg-[#8CE6B4] transition-colors shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         {/* TAB 1: MARKET INTELLIGENCE */}
         {activeTab === 'market' && (
           <div className="space-y-6">
             {/* Filters Bar */}
-            <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div>
                 <label className="block text-[11px] font-mono uppercase text-emerald-100/60 mb-1">
                   Commodity
@@ -419,14 +463,14 @@ export default function MarketIntelligencePage() {
 
             {/* Data Trust Provenance Strip */}
             {marketData && (
-              <div className="rounded-xl bg-[#0B241B] border border-cyan-400/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-100/80">
+              <div className="rounded-xl bg-[#102B20] border border-cyan-400/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-100/80">
                 <div className="flex items-start sm:items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5 sm:mt-0" />
+                  <ShieldCheck className="w-4 h-4 text-[#8CE6B4] shrink-0 mt-0.5 sm:mt-0" />
                   <span>
                     <strong className="text-white">Data Provenance:</strong>{' '}
                     {marketData.trustMetadata.source} · Coverage: {marketData.trustMetadata.geographicCoverage} ·
                     Latest Observation: {marketData.trustMetadata.observationDate} ·{' '}
-                    <span className="text-cyan-300">{marketData.trustMetadata.freshness}</span>
+                    <span className="text-[#8CE6B4]">{marketData.trustMetadata.freshness}</span>
                   </span>
                 </div>
                 <span className="font-mono text-[11px] text-emerald-300 shrink-0">
@@ -437,14 +481,14 @@ export default function MarketIntelligencePage() {
 
             {/* KPI Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                 <p className="text-xs text-emerald-100/65">Period Mean Modal Price</p>
                 <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
                   ₹{marketData ? marketData.volatility.mean.toLocaleString('en-IN') : '—'}
                 </p>
                 <p className="text-xs text-emerald-100/55 mt-1">per {unit}</p>
               </div>
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                 <p className="text-xs text-emerald-100/65">7-Day Momentum</p>
                 <p
                   className={`font-display text-2xl font-bold tabular-nums mt-1 ${
@@ -458,7 +502,7 @@ export default function MarketIntelligencePage() {
                   Trend: {marketData?.volatility.trendDirection || 'stable'}
                 </p>
               </div>
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                 <p className="text-xs text-emerald-100/65">Price Volatility (CoV)</p>
                 <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
                   {marketData?.volatility.coefficientOfVariation ?? 0}%
@@ -467,9 +511,9 @@ export default function MarketIntelligencePage() {
                   Risk band: {marketData?.volatility.riskBand || 'low'}
                 </p>
               </div>
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                 <p className="text-xs text-emerald-100/65">Arrival vs Price Corr. (r)</p>
-                <p className="font-display text-2xl font-bold text-cyan-300 tabular-nums mt-1">
+                <p className="font-display text-2xl font-bold text-[#8CE6B4] tabular-nums mt-1">
                   {marketData?.arrivalCorrelation ?? 0}
                 </p>
                 <p className="text-xs text-emerald-100/55 mt-1">
@@ -482,12 +526,12 @@ export default function MarketIntelligencePage() {
 
             {/* Charts Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-7 rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-3">
+              <div className="lg:col-span-7 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-lg font-bold text-white">
                     Historical Price & Arrival Volume ({commodity})
                   </h2>
-                  {loading && <span className="text-xs text-cyan-300">Updating...</span>}
+                  {loading && <span className="text-xs text-[#8CE6B4]">Updating...</span>}
                 </div>
                 <div className="h-72 w-full">
                   <ResponsiveContainer width="100%" height="100%">
@@ -552,7 +596,7 @@ export default function MarketIntelligencePage() {
                 </div>
               </div>
 
-              <div className="lg:col-span-5 rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-3">
+              <div className="lg:col-span-5 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Mandi Price Comparison (Latest ₹/{unit})
                 </h2>
@@ -590,7 +634,7 @@ export default function MarketIntelligencePage() {
 
             {/* Seasonal Pattern + Cross-Commodity Table */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <div className="lg:col-span-5 rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-3">
+              <div className="lg:col-span-5 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3">
                 <h2 className="font-display text-lg font-bold text-white">
                   Weekly Auction Pattern ({commodity})
                 </h2>
@@ -617,12 +661,12 @@ export default function MarketIntelligencePage() {
                 </div>
               </div>
 
-              <div className="lg:col-span-7 rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-3 overflow-x-auto">
+              <div className="lg:col-span-7 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3 overflow-x-auto">
                 <h2 className="font-display text-lg font-bold text-white">
                   Karnataka Commodity Performance Board
                 </h2>
                 <table className="w-full text-sm text-left">
-                  <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-emerald-500/20">
+                  <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-[#8CE6B4]/16">
                     <tr>
                       <th className="py-2 pr-3">Commodity</th>
                       <th className="py-2 px-3">Category</th>
@@ -636,8 +680,8 @@ export default function MarketIntelligencePage() {
                       <tr
                         key={row.id}
                         onClick={() => setCommodity(row.name)}
-                        className={`cursor-pointer hover:bg-emerald-500/10 transition-colors ${
-                          row.name === commodity ? 'bg-emerald-500/15' : ''
+                        className={`cursor-pointer hover:bg-[#42D392]/10 transition-colors ${
+                          row.name === commodity ? 'bg-[#42D392]/15' : ''
                         }`}
                       >
                         <td className="py-2.5 pr-3 font-semibold text-white">
@@ -675,7 +719,7 @@ export default function MarketIntelligencePage() {
         {/* TAB 2: PREDICTIVE AI ENGINE */}
         {activeTab === 'forecast' && (
           <div className="space-y-6">
-            <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-4 grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-[11px] font-mono uppercase text-emerald-100/60 mb-1">
                   Commodity
@@ -722,7 +766,7 @@ export default function MarketIntelligencePage() {
                       onClick={() => setHorizon(h)}
                       className={`py-2 rounded-lg text-sm font-semibold transition-colors ${
                         horizon === h
-                          ? 'bg-emerald-500 text-[#071A13]'
+                          ? 'bg-[#42D392] text-[#071A13]'
                           : 'bg-[#071A13] text-emerald-100/80 border border-emerald-500/25'
                       }`}
                     >
@@ -744,23 +788,23 @@ export default function MarketIntelligencePage() {
             ) : forecastData ? (
               <>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                     <p className="text-xs text-emerald-100/60">Selected Winning Model</p>
-                    <p className="font-display text-base font-bold text-cyan-300 mt-1">
+                    <p className="font-display text-base font-bold text-[#8CE6B4] mt-1">
                       {forecastData.selectedModel}
                     </p>
                     <p className="text-xs text-emerald-100/55 mt-1 font-mono">
                       v{forecastData.modelVersion} · {forecastData.dataPointsUsed} obs
                     </p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                     <p className="text-xs text-emerald-100/60">Last Observed Modal</p>
                     <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
                       ₹{forecastData.lastObservedPrice.toLocaleString('en-IN')}
                     </p>
                     <p className="text-xs text-emerald-100/55 mt-1">{forecastData.lastObservationDate}</p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                     <p className="text-xs text-emerald-100/60">Projected {horizon}-Day Shift</p>
                     <p
                       className={`font-display text-2xl font-bold tabular-nums mt-1 ${
@@ -772,7 +816,7 @@ export default function MarketIntelligencePage() {
                     </p>
                     <p className="text-xs text-emerald-100/55 mt-1">Probabilistic AI estimate</p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5">
                     <p className="text-xs text-emerald-100/60">Held-Out Test RMSE / MAE</p>
                     <p className="font-display text-2xl font-bold text-white tabular-nums mt-1">
                       ₹{forecastData.evaluations[0]?.rmse ?? 0}
@@ -784,7 +828,7 @@ export default function MarketIntelligencePage() {
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+                <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <h2 className="font-display text-lg font-bold text-white">
@@ -794,7 +838,7 @@ export default function MarketIntelligencePage() {
                         Solid emerald: historical observations · Cyan dashed: AI forecast · Shaded band: 80% prediction interval
                       </p>
                     </div>
-                    <span className="text-xs font-mono text-cyan-300">{forecastData.dataTrustLabel}</span>
+                    <span className="text-xs font-mono text-[#8CE6B4]">{forecastData.dataTrustLabel}</span>
                   </div>
 
                   <div className="h-80 w-full">
@@ -860,12 +904,12 @@ export default function MarketIntelligencePage() {
                 </div>
 
                 {/* Model Evaluation Benchmark Table */}
-                <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 overflow-x-auto space-y-3">
+                <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 overflow-x-auto space-y-3">
                   <h3 className="font-display text-base font-bold text-white">
                     Chronological Hold-Out Model Benchmark (Zero Data Leakage)
                   </h3>
                   <table className="w-full text-sm text-left">
-                    <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-emerald-500/20">
+                    <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-[#8CE6B4]/16">
                       <tr>
                         <th className="py-2 pr-3">Model</th>
                         <th className="py-2 px-3 text-right">MAE (₹)</th>
@@ -877,7 +921,7 @@ export default function MarketIntelligencePage() {
                     </thead>
                     <tbody className="divide-y divide-emerald-500/10">
                       {forecastData.evaluations.map((ev, idx) => (
-                        <tr key={ev.modelName} className={idx === 0 ? 'bg-emerald-500/10' : ''}>
+                        <tr key={ev.modelName} className={idx === 0 ? 'bg-[#42D392]/10' : ''}>
                           <td className="py-2.5 pr-3 font-semibold text-white">
                             {ev.modelName}{' '}
                             {idx === 0 && (
@@ -885,7 +929,7 @@ export default function MarketIntelligencePage() {
                             )}
                           </td>
                           <td className="py-2.5 px-3 text-right tabular-nums">₹{ev.mae}</td>
-                          <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-cyan-300">
+                          <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-[#8CE6B4]">
                             ₹{ev.rmse}
                           </td>
                           <td className="py-2.5 px-3 text-right tabular-nums">{ev.mape}%</td>
@@ -908,7 +952,7 @@ export default function MarketIntelligencePage() {
         {/* TAB 3: CLIMATE & AGRICULTURAL RISK INTELLIGENCE */}
         {activeTab === 'weather' && (
           <div className="space-y-6">
-            <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-[11px] font-mono uppercase text-emerald-100/60 mb-1">
                   Karnataka District
@@ -947,7 +991,7 @@ export default function MarketIntelligencePage() {
 
             {weatherData ? (
               <>
-                <div className="rounded-xl bg-[#0B241B] border border-cyan-400/25 px-4 py-3 text-xs text-emerald-100/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="rounded-xl bg-[#102B20] border border-cyan-400/25 px-4 py-3 text-xs text-emerald-100/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <span>
                     <strong className="text-white">Source:</strong> {weatherData.trustMetadata.source} ·{' '}
                     {weatherData.trustMetadata.distinctionNotice}
@@ -959,34 +1003,34 @@ export default function MarketIntelligencePage() {
 
                 {/* Current Observed Weather */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-1">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-1">
                     <p className="text-xs text-emerald-100/60 inline-flex items-center gap-1.5">
                       <Thermometer className="w-3.5 h-3.5 text-emerald-400" /> Temperature
                     </p>
                     <p className="font-display text-3xl font-bold text-white tabular-nums">
                       {weatherData.current.temperatureC}°C
                     </p>
-                    <p className="text-xs text-cyan-300">{weatherData.current.conditionLabel}</p>
+                    <p className="text-xs text-[#8CE6B4]">{weatherData.current.conditionLabel}</p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-1">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-1">
                     <p className="text-xs text-emerald-100/60 inline-flex items-center gap-1.5">
-                      <Droplets className="w-3.5 h-3.5 text-cyan-300" /> Humidity
+                      <Droplets className="w-3.5 h-3.5 text-[#8CE6B4]" /> Humidity
                     </p>
                     <p className="font-display text-3xl font-bold text-white tabular-nums">
                       {weatherData.current.humidityPct}%
                     </p>
                     <p className="text-xs text-emerald-100/55">Measured observation</p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-1">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-1">
                     <p className="text-xs text-emerald-100/60 inline-flex items-center gap-1.5">
-                      <CloudRain className="w-3.5 h-3.5 text-cyan-300" /> Current Rainfall
+                      <CloudRain className="w-3.5 h-3.5 text-[#8CE6B4]" /> Current Rainfall
                     </p>
                     <p className="font-display text-3xl font-bold text-white tabular-nums">
                       {weatherData.current.rainfallMm} mm
                     </p>
                     <p className="text-xs text-emerald-100/55">Observed precipitation</p>
                   </div>
-                  <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-1">
+                  <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-1">
                     <p className="text-xs text-emerald-100/60 inline-flex items-center gap-1.5">
                       <Wind className="w-3.5 h-3.5 text-emerald-400" /> Wind Speed
                     </p>
@@ -998,7 +1042,7 @@ export default function MarketIntelligencePage() {
                 </div>
 
                 {/* 7-Day Forecast Strip */}
-                <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+                <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                   <h2 className="font-display text-lg font-bold text-white">
                     7-Day Numerical Weather Forecast — {weatherData.district}
                   </h2>
@@ -1008,7 +1052,7 @@ export default function MarketIntelligencePage() {
                         key={day.date}
                         className="rounded-xl bg-[#071A13] border border-emerald-500/15 p-3.5 space-y-1.5"
                       >
-                        <p className="text-xs font-mono text-cyan-300">{day.date.slice(5)}</p>
+                        <p className="text-xs font-mono text-[#8CE6B4]">{day.date.slice(5)}</p>
                         <p className="text-xs text-emerald-100/80 line-clamp-1">{day.conditionLabel}</p>
                         <p className="font-display text-base font-bold text-white tabular-nums">
                           {day.tempMaxC}° / <span className="text-emerald-100/55">{day.tempMinC}°</span>
@@ -1030,10 +1074,10 @@ export default function MarketIntelligencePage() {
                     {weatherData.cropRisks.map((risk) => (
                       <div
                         key={risk.title}
-                        className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-2.5"
+                        className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-mono uppercase text-cyan-300">{risk.basis}</span>
+                          <span className="font-mono uppercase text-[#8CE6B4]">{risk.basis}</span>
                           <span
                             className={`font-semibold uppercase ${
                               risk.severity === 'high'

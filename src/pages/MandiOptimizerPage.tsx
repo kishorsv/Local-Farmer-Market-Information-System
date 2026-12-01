@@ -189,9 +189,9 @@ export default function MandiOptimizerPage() {
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         {/* Header */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-emerald-500/20">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-6 border-b border-[#8CE6B4]/16">
           <div>
-            <p className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+            <p className="text-xs font-mono uppercase tracking-wider text-[#8CE6B4]">
               PILLAR C · FLAGSHIP SMART MANDI OPTIMIZATION ENGINE
             </p>
             <h1 className="font-display text-3xl font-bold text-white tracking-tight mt-1">
@@ -205,7 +205,7 @@ export default function MandiOptimizerPage() {
             type="button"
             onClick={handleSaveCloud}
             disabled={savingCloud || !optData?.bestOption}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors shrink-0 disabled:opacity-60"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#42D392] text-[#071A13] text-sm font-bold hover:bg-emerald-400 transition-colors shrink-0 disabled:opacity-60"
           >
             <BookmarkCheck className="w-4 h-4" />
             <span>{savingCloud ? 'Saving to Cloud...' : 'Save Scenario to Cloud'}</span>
@@ -215,8 +215,8 @@ export default function MandiOptimizerPage() {
         {/* Controls + Best Recommendation Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Interactive Parameter Panel */}
-          <div className="lg:col-span-4 rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-5">
-            <div className="flex items-center gap-2 text-cyan-300 text-xs font-mono uppercase tracking-wider">
+          <div className="lg:col-span-4 rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-5">
+            <div className="flex items-center gap-2 text-[#8CE6B4] text-xs font-mono uppercase tracking-wider">
               <Sliders className="w-4 h-4" />
               <span>Harvest & Cost Assumptions</span>
             </div>
@@ -296,7 +296,7 @@ export default function MandiOptimizerPage() {
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <span className="text-emerald-100/80">Transport Rate (₹/km/quintal)</span>
-                  <span className="font-mono text-cyan-300 tabular-nums">₹{transportRate.toFixed(1)}</span>
+                  <span className="font-mono text-[#8CE6B4] tabular-nums">₹{transportRate.toFixed(1)}</span>
                 </div>
                 <input
                   type="range"
@@ -316,7 +316,7 @@ export default function MandiOptimizerPage() {
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <span className="text-emerald-100/80">Packaging & Crates (₹/quintal)</span>
-                  <span className="font-mono text-cyan-300 tabular-nums">₹{packagingPerQ}</span>
+                  <span className="font-mono text-[#8CE6B4] tabular-nums">₹{packagingPerQ}</span>
                 </div>
                 <input
                   type="range"
@@ -332,7 +332,7 @@ export default function MandiOptimizerPage() {
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <span className="text-emerald-100/80">Tolls / Weighbridge / Other (₹ total)</span>
-                  <span className="font-mono text-cyan-300 tabular-nums">₹{otherCost}</span>
+                  <span className="font-mono text-[#8CE6B4] tabular-nums">₹{otherCost}</span>
                 </div>
                 <input
                   type="range"
@@ -348,7 +348,7 @@ export default function MandiOptimizerPage() {
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <span className="text-emerald-100/80">Wait-Scenario Hold Window</span>
-                  <span className="font-mono text-cyan-300 tabular-nums">{waitDays} Days</span>
+                  <span className="font-mono text-[#8CE6B4] tabular-nums">{waitDays} Days</span>
                 </div>
                 <input
                   type="range"
@@ -386,7 +386,7 @@ export default function MandiOptimizerPage() {
                     <p className="font-display text-3xl font-extrabold text-emerald-400 tabular-nums">
                       ₹{Math.round(optData.bestOption.breakdown.netReturn).toLocaleString('en-IN')}
                     </p>
-                    <p className="text-xs text-cyan-300 tabular-nums">
+                    <p className="text-xs text-[#8CE6B4] tabular-nums">
                       Net ₹{optData.bestOption.breakdown.netPricePerKg}/kg · Margin{' '}
                       {optData.bestOption.breakdown.profitMarginPct}%
                     </p>
@@ -397,7 +397,7 @@ export default function MandiOptimizerPage() {
             )}
 
             {/* Ranked Table */}
-            <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 overflow-x-auto space-y-3">
+            <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 overflow-x-auto space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="font-display text-base font-bold text-white">
                   All Karnataka APMC Markets Ranked by Net Return
@@ -405,7 +405,7 @@ export default function MandiOptimizerPage() {
                 <span className="text-xs text-emerald-100/55">Click any row to inspect cost breakdown</span>
               </div>
               <table className="w-full text-sm text-left">
-                <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-emerald-500/20">
+                <thead className="text-xs font-mono uppercase text-emerald-100/55 border-b border-[#8CE6B4]/16">
                   <tr>
                     <th className="py-2 pr-2">Rank</th>
                     <th className="py-2 px-2">APMC Mandi</th>
@@ -421,11 +421,11 @@ export default function MandiOptimizerPage() {
                     <tr
                       key={m.mandiId}
                       onClick={() => setSelectedMandiId(m.mandiId)}
-                      className={`cursor-pointer transition-colors hover:bg-emerald-500/10 ${
-                        activeMandi?.mandiId === m.mandiId ? 'bg-emerald-500/15' : ''
+                      className={`cursor-pointer transition-colors hover:bg-[#42D392]/10 ${
+                        activeMandi?.mandiId === m.mandiId ? 'bg-[#42D392]/15' : ''
                       }`}
                     >
-                      <td className="py-2.5 pr-2 font-mono text-xs text-cyan-300">#{m.rank}</td>
+                      <td className="py-2.5 pr-2 font-mono text-xs text-[#8CE6B4]">#{m.rank}</td>
                       <td className="py-2.5 px-2">
                         <p className="font-semibold text-white">{m.mandiName}</p>
                         <p className="text-[11px] text-emerald-100/55">
@@ -455,7 +455,7 @@ export default function MandiOptimizerPage() {
 
             {/* Itemized Cost Breakdown for Selected Mandi */}
             {activeMandi && (
-              <div className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-4">
+              <div className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-display text-base font-bold text-white inline-flex items-center gap-2">
                     <Calculator className="w-4 h-4 text-emerald-400" />
@@ -492,7 +492,7 @@ export default function MandiOptimizerPage() {
         {/* 3-SCENARIO DECISION COMPARISON */}
         <section className="space-y-4">
           <div>
-            <p className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+            <p className="text-xs font-mono uppercase tracking-wider text-[#8CE6B4]">
               DECISION SCENARIO ENGINE
             </p>
             <h2 className="font-display text-2xl font-bold text-white mt-0.5">
@@ -504,11 +504,11 @@ export default function MandiOptimizerPage() {
             {scenarios.map((sc) => (
               <div
                 key={sc.id}
-                className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 flex flex-col justify-between gap-4"
+                className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
-                    <span className="text-cyan-300">{sc.dataTag}</span>
+                    <span className="text-[#8CE6B4]">{sc.dataTag}</span>
                     <span className="text-amber-300">{sc.riskLevel}</span>
                   </div>
                   <h3 className="font-display text-base font-bold text-white">{sc.title}</h3>
@@ -522,7 +522,7 @@ export default function MandiOptimizerPage() {
                       {Math.round(sc.totalExpenses).toLocaleString('en-IN')}
                     </p>
                     {sc.downsideNetReturn !== undefined && sc.upsideNetReturn !== undefined && (
-                      <p className="text-cyan-300 tabular-nums">
+                      <p className="text-[#8CE6B4] tabular-nums">
                         80% Band: ₹{Math.round(sc.downsideNetReturn).toLocaleString('en-IN')} – ₹
                         {Math.round(sc.upsideNetReturn).toLocaleString('en-IN')}
                       </p>
@@ -537,7 +537,7 @@ export default function MandiOptimizerPage() {
           </div>
 
           {optData && (
-            <div className="rounded-xl bg-[#0B241B] border border-amber-400/25 p-4 flex items-start gap-3 text-xs text-amber-100/85">
+            <div className="rounded-xl bg-[#102B20] border border-amber-400/25 p-4 flex items-start gap-3 text-xs text-amber-100/85">
               <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <p>{optData.warningNote}</p>
             </div>
@@ -546,9 +546,9 @@ export default function MandiOptimizerPage() {
 
         {/* Cloud-Saved Scenarios (Firestore) */}
         {savedScenarios.length > 0 && (
-          <section className="rounded-2xl bg-[#0B241B] border border-emerald-500/20 p-5 space-y-3">
+          <section className="rounded-2xl bg-[#102B20] border border-[#8CE6B4]/16 p-5 space-y-3">
             <h3 className="font-display text-base font-bold text-white inline-flex items-center gap-2">
-              <Truck className="w-4 h-4 text-cyan-300" />
+              <Truck className="w-4 h-4 text-[#8CE6B4]" />
               <span>Your Cloud-Synced Profit Scenarios (Firebase Firestore)</span>
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -562,7 +562,7 @@ export default function MandiOptimizerPage() {
                       ₹{Math.round(s.estimatedNetReturn).toLocaleString('en-IN')}
                     </span>
                   </div>
-                  <p className="text-cyan-300 inline-flex items-center gap-1">
+                  <p className="text-[#8CE6B4] inline-flex items-center gap-1">
                     <MapPin className="w-3 h-3" /> {s.recommendedMandi}
                   </p>
                   <p className="text-emerald-100/60 line-clamp-2">{s.notes}</p>
